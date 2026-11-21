@@ -142,6 +142,11 @@ export function pressureStage(t, floor = SOURCED_PRESSURE_FLOOR) {
 // sandbox and the desktop), so the warning states the action, not just the fact.
 export const SOURCE_WARN_DAYS = 14;   // ⚠️  one week of slack left
 export const SOURCE_URGENT_DAYS = 18; // 🚨  three days of slack left
+// REFRESH REMINDER (2026-11-21). The 18 Nov refresh was missed: the reminder was a desktop
+// scheduled task, and it only fires while the app is open. So the bot itself sends ONE
+// standalone DM line per index, at 12 days, two days before the ladder's ⚠️ and with
+// ten days of slack left (index 2026-11-21T09:02 → 2026-12-03T09:02Z).
+export const SOURCE_REMIND_DAYS = 12;
 // COVERAGE ARM (item 8, 2026-09-18). The age arm measures how old the file is; it
 // says nothing about how far ahead the file LOOKS. The DefiLlama snapshot carries
 // ~30 days of listed events, so a row whose next tranche is 31 days out has "no
@@ -213,6 +218,33 @@ export function lapsedMechanismRow(t, reason, date) {
     stage, note: t.note ?? '', circSupply: t.circSupply ?? null, totalLocked: t.totalLocked ?? null, maxSupply: t.maxSupply ?? null,
     mechanism: 'pending', mechanismBasis: null,
     operatorNote: `${t.operatorNote ? t.operatorNote + ' ' : ''}MECHANISM LAPSED (${date}): was ${t.mechanism} — ${reason.trim()}. It had rested on: ${t.mechanismBasis ?? 'no recorded basis'}` });
+}
+
+// RETIRED BY EXHAUSTION (2026-11-21, YB). A sourced row whose index lists no future event
+// is mute, and the heartbeat raises it as a fault every day ("YB:no future event"). When
+// the operator decides that is not a fault, the row is retired as 'index-exhausted'. That
+// is not a statement about the token (INJ's 'fully-unlocked' is). It says the index had
+// nothing left to announce. So, unlike every other retirement, a re-ingest RE-OPENS it as
+// soon as the index lists a future event (reopenExhaustedRow). Nothing on the row is
+// deleted: its sourceEvents stay as history, and the reason goes in operatorNote.
+export const INDEX_EXHAUSTED = 'index-exhausted';
+export function retireExhaustedRow(t, reason, date, now = Date.now()) {
+  if (t?.provenance !== 'sourced') throw new Error(`retire: ${t?.sym}: index-exhausted applies to a SOURCED row`);
+  if (t.retired) throw new Error(`retire: ${t.sym} is already RETIRED (${t.retired})`);
+  const next = (t.sourceEvents || []).find((e) => e.t * 1000 > now);
+  if (next) throw new Error(`retire: ${t.sym} has a future event (${new Date(next.t * 1000).toISOString().slice(0, 10)}) — it is not exhausted`);
+  if (!reason || reason.trim().length < 20) throw new Error(`retire: ${t.sym}: reason= is required (>=20 chars)`);
+  return { ...t, retired: INDEX_EXHAUSTED, retiredAt: date,
+    operatorNote: `${t.operatorNote ? t.operatorNote + ' ' : ''}RETIRED (${date}, ${INDEX_EXHAUSTED}): ${reason.trim()}. A re-ingest re-opens this row when the index lists a future event.` };
+}
+// The way back. Returns null when the new events still hold nothing ahead (the row stays
+// retired, unchanged); refuses any other kind of retirement, which is re-opened by hand.
+export function reopenExhaustedRow(t, sourceEvents, date, now = Date.now()) {
+  if (t?.retired !== INDEX_EXHAUSTED) throw new Error(`reopen: ${t?.sym} is RETIRED (${t?.retired}) — only an ${INDEX_EXHAUSTED} row is re-opened by a re-ingest`);
+  const next = (sourceEvents || []).find((e) => e.t * 1000 > now);
+  if (!next) return null;
+  const { retired, retiredAt, ...row } = t;
+  return { ...row, operatorNote: `${row.operatorNote ? row.operatorNote + ' ' : ''}RE-OPENED (${date}): the index lists a future event (${new Date(next.t * 1000).toISOString().slice(0, 10)}).` };
 }
 
 export function sourceRow(oldRow, { source, sourceFetchedAt, sourceEvents, chain, token = null, stage = 'STANDARD', note = '', circSupply = null, totalLocked = null, maxSupply = null, mechanism = 'pending', mechanismBasis = null, tierCorrection = null, operatorNote = null }) {

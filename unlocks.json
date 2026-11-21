@@ -1,7 +1,7 @@
 {
  "comment": "Token unlock watchlist. Two entry types: 'monthlyDay' = recurring cliff on that day each month (most vesting contracts release monthly); 'date' = one-off YYYY-MM-DD. Bot pings 7 days and 3 days before. verified:true = confirmed against cryptorank.io/token-unlock on 2026-08-01; others are recurring-schedule estimates — check the date on cryptorank before acting.",
  "source": "https://cryptorank.io/token-unlock (free public page)",
- "lastReviewed": "2026-11-21 (sourced RE via promote-unlock.js)",
+ "lastReviewed": "2026-11-21 (retired YB index-exhausted via promote-unlock.js)",
  "tokens": [
   {
    "sym": "EIGEN",
@@ -5929,11 +5929,13 @@
    "stage": "STANDARD",
    "note": "",
    "mechanism": "pending",
-   "operatorNote": "Sourced from defillama's unlock schedule; 0 upcoming batch events at ingest. Not independently verified.",
+   "operatorNote": "Sourced from defillama's unlock schedule; 0 upcoming batch events at ingest. Not independently verified. RETIRED (2026-11-21, index-exhausted): only listed event (15 Sep 2026) passed; no further events in index as of 21 Nov. A re-ingest re-opens this row when the index lists a future event.",
    "token": "ethereum:0x01791F726B4103694969820be083196cC7c045fF",
    "circSupply": 481962021.29713655,
    "totalLocked": 518037978.70286345,
-   "maxSupply": 1000000000
+   "maxSupply": 1000000000,
+   "retired": "index-exhausted",
+   "retiredAt": "2026-11-21"
   },
   {
    "sym": "FXN",

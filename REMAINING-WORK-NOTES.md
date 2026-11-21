@@ -5905,3 +5905,34 @@ gone stale (21d) at ~2026-11-23T20:02Z. Done today, per NEXT-SESSION.md (Route B
   not the claim. Fixed in this version by dropping the count for ARB and STRK; the amount and the
   dated figures are what the checks hold.
 - Next refresh due: the index is stale at 21d (~2026-12-12T09:02Z); refresh by ~2026-12-07.
+
+## 2026-11-21 — YB RETIRED INDEX-EXHAUSTED; REFRESH REMINDER FROM THE BOT (2026-11-21)
+
+Operator decisions after the Route B refresh:
+- CFG: left LOGGED (on the floor, 0.0597). "The floor is doing its job."
+- YB: retired. Its only listed event (15 Sep 2026) has passed, and the 21 Nov index lists nothing
+  after it, so the heartbeat had raised "🚨 1 MUTE: YB:no future event" every day.
+  - The tooling had no retire path: promote-unlock.js wrote no retirement, and reingest-sourced.js
+    skipped retired rows, so a re-ingest would never have brought YB back. Built here:
+    - promote-unlock.js SYM retire=index-exhausted reason="..." (retireExhaustedRow). Refused on a
+      row with a future event, a non-sourced row, or a reason under 20 chars. Nothing on the row is
+      deleted; sourceEvents stay as history.
+    - The chore re-ingests index-exhausted rows. promote-unlock.js re-opens one when the index lists a
+      future event (reopenExhaustedRow: retired/retiredAt removed, "RE-OPENED (date)" noted), and
+      otherwise leaves it unchanged. The key diff reports "re-opened" and "still retired", not lost keys.
+    - Any other retirement (INJ fully-unlocked) still refuses; it is re-opened by hand.
+  - Pressure floor: derivePressureFloor counts every row with sourceEvents, retired or not, so YB's
+    tranche stays in the population: 0.0597, n 32, unchanged, no flips.
+- Refresh reminder: the 18 Nov reminder was a desktop scheduled task. It only fires while the app is
+  open, and the refresh was missed. The bot now sends ONE DM line per index at SOURCE_REMIND_DAYS (12)
+  through the heartbeat's DM-only send. It is keyed by the oldest live row's fetch stamp and
+  delivery-gated. For this index that is 2026-12-03T09:02Z. The ladder's ⚠️ 14d / 🚨 18d heartbeat
+  lines are unchanged.
+  - Correction to the earlier "stale ~12 Dec 09:02Z": the ladder goes STALE when the whole-day age
+    exceeds 21, so the rows go silent at fetchedAt + 22d = 2026-12-13T09:02Z. Refresh by ~7 Dec
+    still stands.
+- Myfxbook y/y forecasts: not built. If Myfxbook and ForexFactory disagree on a series, only that
+  line is held back. But if Myfxbook disagrees with ForexFactory on ANY m/m series for a release, all
+  of Myfxbook's y/y forecasts are dropped for that release too, since they have no cross-check.
+  Report-only T-60m captures are scheduled for the 10 Dec CPI and the 15 Dec PPI; the build proposal
+  follows with the real titles.

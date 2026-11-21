@@ -71,10 +71,27 @@ if (!sym) {
   process.exit(1);
 }
 const args = Object.fromEntries(kvs.map((s) => { const i = s.indexOf('='); return [s.slice(0, i), s.slice(i + 1)]; }));
-if (!args.keepEvents && !args.mechanism && !args.strength && !args.observe && !['sourced', 'contract-cliff'].includes(args.provenance) && (!args.source || !args.detail)) { console.error('source= and detail= are required — provenance is what "verified" means. (keepEvents=1 reuses existing provenance.)'); process.exit(1); }
+if (!args.keepEvents && !args.mechanism && !args.strength && !args.observe && !args.retire &&!['sourced', 'contract-cliff'].includes(args.provenance) && (!args.source || !args.detail)) { console.error('source= and detail= are required — provenance is what "verified" means. (keepEvents=1 reuses existing provenance.)'); process.exit(1); }
 
 const j = JSON.parse(readFileSync('unlocks.json', 'utf8'));
 let idx = j.tokens.findIndex((t) => t.sym === sym.toUpperCase());
+// retire=index-exhausted reason="..." (2026-11-21, YB): a SOURCED row whose index lists no
+// future event, retired so its daily "no future event" MUTE stops reading as a fault. The
+// only retirement this tool writes; reingest-sourced.js re-opens it when the index lists a
+// future event (retireExhaustedRow / reopenExhaustedRow in src/core/unlock-promote.js).
+if (args.retire) {
+  const { retireExhaustedRow, INDEX_EXHAUSTED } = await import('./src/core/unlock-promote.js');
+  if (args.retire !== INDEX_EXHAUSTED) { console.error(`retire=${INDEX_EXHAUSTED} is the only retirement this tool writes; any other (fully-unlocked) is a deliberate decision recorded with its evidence`); process.exit(1); }
+  const t = j.tokens[idx];
+  if (!t) { console.error(`${sym}: no such row`); process.exit(1); }
+  let row;
+  try { row = retireExhaustedRow(t, args.reason, new Date().toISOString().slice(0, 10)); } catch (e) { console.error(e.message); process.exit(1); }
+  j.tokens[idx] = row;
+  j.lastReviewed = new Date().toISOString().slice(0, 10) + ` (retired ${row.sym} ${INDEX_EXHAUSTED} via promote-unlock.js)`;
+  writeFileSync('unlocks.json.tmp', JSON.stringify(j, null, 1)); renameSync('unlocks.json.tmp', 'unlocks.json');
+  console.log(`${row.sym} RETIRED (${INDEX_EXHAUSTED}, ${row.retiredAt}): ${args.reason.trim()}. sourceEvents kept; a re-ingest re-opens it when the index lists a future event.`);
+  process.exit(0);
+}
 // SOURCED path: provenance=sourced source=defillama — the row is constructed from
 // data/unlock-index.json (the named source's own file, dated), same-day events
 // merged, chain taken from the token prefix or data/chain-resolution.json, else
@@ -100,8 +117,19 @@ if (args.provenance === 'sourced') {
   // invalidate 'index-contradicted' specifically — if the new dates moved, they may
   // now match the observed clusters. So the stamp is carried and the date-set change
   // is reported LOUD for re-check; it is never silently re-affirmed.
-  const prior = j.tokens[idx] ?? {};
-  const mechanism = args.mechanism ?? (prior.mechanism && prior.mechanism !== 'pending' ? prior.mechanism : 'pending');
+  let prior = j.tokens[idx] ?? {};
+  // A RETIRED row: 'index-exhausted' is re-opened here when the index lists a future event,
+  // and otherwise left exactly as it is (exit 0, nothing written). Any other retirement refuses.
+  let reopened = false;
+  if (prior.retired) {
+    const { reopenExhaustedRow, INDEX_EXHAUSTED } = await import('./src/core/unlock-promote.js');
+    if (prior.retired !== INDEX_EXHAUSTED) { console.error(`${sym} is RETIRED (${prior.retired}) — a retired token is re-opened deliberately, not by a re-ingest`); process.exit(1); }
+    const back = reopenExhaustedRow(prior, sourceEvents, new Date().toISOString().slice(0, 10));
+    if (!back) { console.log(`${prior.sym} still RETIRED (${INDEX_EXHAUSTED} since ${prior.retiredAt}): no future event in the index fetched ${indexFile.fetchedAt}. Unchanged.`); process.exit(0); }
+    j.tokens[idx] = prior = back;
+    reopened = true;
+  }
+  const mechanism =args.mechanism ?? (prior.mechanism && prior.mechanism !== 'pending' ? prior.mechanism : 'pending');
   const mechanismBasis = mechanism !== 'pending' ? (prior.mechanismBasis ?? null) : null;
   const oldDates = (prior.sourceEvents || []).map((e) => e.t).join(',');
   const newDates = sourceEvents.map((e) => e.t).join(',');
@@ -140,7 +168,8 @@ if (args.provenance === 'sourced') {
   // Only when THIS run made the correction: a re-ingest of a row that already carries tierHistory
   // (ORDER, ARB, STRK) is not a new correction, and the chore's output must not read as one.
   if (wasVerified && row.tierHistory) console.log(`${row.sym} TIER CORRECTION verified → sourced (${row.tierHistory.retractedAt}): ${row.tierHistory.reason}${row.tierHistory.evidence?.grid ? `\n   evidence: ${row.tierHistory.evidence.grid.points.map((p) => `w${p.w}/r${p.r} ${p.margin}`).join(' · ')} · best ${row.tierHistory.evidence.grid.best.margin} vs bar ${row.tierHistory.evidence.bar}` : ''}`);
-  console.log(`${row.sym} SOURCED (${args.source}, ${sourceEvents.length} batch events, chain ${chain}, stage ${row.stage}${args.stage ? ' (explicit)' : ` (pressure rule: ${defaultStage})`}${mechanism !== 'pending' ? `, mechanism ${mechanism} carried` : ''}).`);
+  if (reopened) console.log(`${row.sym} RE-OPENED: was retired index-exhausted; the index fetched ${indexFile.fetchedAt} lists a future event.`);
+  console.log(`${row.sym} SOURCED (${args.source},${sourceEvents.length} batch events, chain ${chain}, stage ${row.stage}${args.stage ? ' (explicit)' : ` (pressure rule: ${defaultStage})`}${mechanism !== 'pending' ? `, mechanism ${mechanism} carried` : ''}).`);
   if (datesMoved && mechanism !== 'pending') console.log(`   [OPERATOR] ${row.sym}: the index dates MOVED and this row carries mechanism '${mechanism}' — re-run detect-cliff-cluster.js ${row.sym} and re-stamp; the old verdict was against the old dates.`);
   process.exit(0);
 }

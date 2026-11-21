@@ -5055,6 +5055,81 @@ console.log('107. yearly lines: BLS-published 12-month change, else computed fro
   check('config reads BLS_API_KEY as optional, beside BEA_API_KEY', /blsKey: process\.env\.BLS_API_KEY \|\| ''/.test(readFileSync('src/config.js', 'utf8')));
 }
 
+console.log('108. index-exhausted retirement (YB) is re-opened by a re-ingest; the bot DMs once per index when the refresh is due');
+{
+  const UP = await import('./src/core/unlock-promote.js');
+  const U = await import('./src/sources/calendar/unlocks.js');
+  const T = await import('./src/core/telemetry.js');
+  const { rowKeyDiff } = await import('./reingest-sourced.js');
+  const NOW = Date.parse('2026-11-21T12:00:00Z');
+  const day = (s) => Date.parse(`${s}T00:00:00Z`) / 1000;
+  const yb = { sym: 'YB', name: 'Yield Basis', provenance: 'sourced', source: 'defillama', sourceFetchedAt: '2026-11-21T09:02', chain: 'ethereum', stage: 'STANDARD', note: '', mechanism: 'pending',
+    sourceEvents: [{ t: day('2026-09-15'), type: 'linear', n: 1419000, cats: 'noncirculating', rd: 365 }], operatorNote: 'Sourced.', maxSupply: 1e9 };
+  const REASON = 'only listed event (15 Sep 2026) passed; no further events in index as of 21 Nov';
+  const ret = UP.retireExhaustedRow(yb, REASON, '2026-11-21', NOW);
+  check('retire: the row is marked index-exhausted and dated; its sourceEvents and every other key are kept; the reason is in operatorNote',
+    ret.retired === 'index-exhausted' && ret.retiredAt === '2026-11-21' && ret.sourceEvents === yb.sourceEvents && Object.keys(yb).every((k) => k in ret)
+    && ret.operatorNote.includes(`RETIRED (2026-11-21, index-exhausted): ${REASON}. A re-ingest re-opens this row`), ret.operatorNote);
+  const refuses = (f) => { try { f(); return false; } catch { return true; } };
+  check('retire REFUSES: a row with a future event, a short reason, a non-sourced row, an already-retired row',
+    refuses(() => UP.retireExhaustedRow({ ...yb, sourceEvents: [{ t: day('2026-12-01'), n: 1 }] }, REASON, 'd', NOW))
+    && refuses(() => UP.retireExhaustedRow(yb, 'gone', 'd', NOW)) && refuses(() => UP.retireExhaustedRow({ sym: 'X', events: [{}] }, REASON, 'd', NOW))
+    && refuses(() => UP.retireExhaustedRow(ret, REASON, 'd', NOW)));
+  check('a retired sourced row passes the boot assertion (sourceEvents is not events[])', checkTierRoutes({ tokens: [ret] }).ok === true, JSON.stringify(checkTierRoutes({ tokens: [ret] }).problems));
+  const live = { sym: 'LIV', provenance: 'sourced', source: 'defillama', sourceFetchedAt: '2026-11-21T09:02', chain: 'ethereum', stage: 'STANDARD', mechanism: 'pending', maxSupply: 1e9, sourceEvents: [{ t: day('2026-12-20'), type: 'cliff', n: 5e7, cats: 'insiders' }] };
+  const before = U.sourcedFiring(NOW, [yb, live]), after = U.sourcedFiring(NOW, [ret, live]);
+  check('the heartbeat MUTE clears: "YB:no future event" before, gone after, and the row count drops by one',
+    before.faultMute.includes('YB:no future event') && /🚨 1 MUTE: YB:no future event/.test(before.line) && !after.faultMute.length && !/MUTE/.test(after.line) && after.sourced === before.sourced - 1, after.line);
+  const back = UP.reopenExhaustedRow(ret, [...yb.sourceEvents, { t: day('2027-03-15'), type: 'cliff', n: 2e6, cats: 'insiders' }], '2027-02-01', NOW);
+  check('re-open: a new future event brings the row back, retired/retiredAt removed, the re-opening noted, nothing else lost',
+    back && !('retired' in back) && !('retiredAt' in back) && back.operatorNote.endsWith('RE-OPENED (2027-02-01): the index lists a future event (2027-03-15).') && Object.keys(yb).every((k) => k in back));
+  check('re-open: no future event in the new index → null (left retired, unchanged); any other retirement REFUSES',
+    UP.reopenExhaustedRow(ret, yb.sourceEvents, 'd', NOW) === null && refuses(() => UP.reopenExhaustedRow({ sym: 'INJ', retired: 'fully-unlocked' }, [{ t: day('2027-01-01') }], 'd', NOW)));
+  const kd = rowKeyDiff([ret, live], [back, live]);
+  check('reingest key diff: the re-opening is reported as re-opened, NOT as lost keys; a row left retired is reported as still retired',
+    kd.reopened.join() === 'YB' && !kd.lost.length && rowKeyDiff([ret], [ret]).stillRetired.join() === 'YB' && rowKeyDiff([ret], [(({ note, ...r }) => r)(back)]).lost.some((x) => x.sym === 'YB' && x.keys.join() === 'note'));
+  const reingestSrc = readFileSync('reingest-sourced.js', 'utf8'), promoteSrc = readFileSync('promote-unlock.js', 'utf8');
+  check('the chore re-ingests index-exhausted rows (and no other retired row); promote-unlock re-opens through reopenExhaustedRow and refuses any other retirement',
+    /\(!t\.retired \|\| t\.retired === 'index-exhausted'\)/.test(reingestSrc) && /reopenExhaustedRow\(prior, sourceEvents/.test(promoteSrc) && /a retired token is re-opened deliberately, not by a re-ingest/.test(promoteSrc));
+  const liveRows = JSON.parse(readFileSync('unlocks.json', 'utf8')).tokens;
+  const ybLive = liveRows.find((t) => t.sym === 'YB');
+  check('LIVE: YB is retired index-exhausted (2026-11-21) with the operator\'s reason, its sourceEvents kept, and the live sourced-firing line carries no YB MUTE',
+    ybLive.retired === 'index-exhausted' && ybLive.retiredAt === '2026-11-21' && ybLive.operatorNote.includes(REASON) && ybLive.sourceEvents.length === 1
+    && !U.sourcedFiring(NOW, liveRows).faultMute.some((m) => m.startsWith('YB:')));
+  check('LIVE: INJ is still fully-unlocked (a retirement no re-ingest touches)', liveRows.find((t) => t.sym === 'INJ').retired === 'fully-unlocked');
+
+  // ---- the refresh reminder
+  check('reminder threshold is 12 days', UP.SOURCE_REMIND_DAYS === 12);
+  const at = (s) => Date.parse(s);
+  check('reminder: none at 11d 23h; due at 12d (2026-12-03 09:02Z) on the index fetched 2026-11-21T09:02',
+    U.refreshReminderDue(at('2026-12-03T09:01Z'), [live]) === null && U.refreshReminderDue(at('2026-12-03T09:02Z'), [live])?.ageDays === 12);
+  const due = U.refreshReminderDue(at('2026-12-03T09:30Z'), [live]);
+  check('reminder line: one line, the index stamp, its age, the ladder\'s silent moment (age over 21 whole days → 2026-12-13 09:02Z) and the action',
+    due.line === '🔔 Unlock index refresh due: index fetched 2026-11-21T09:02Z is 12d old; sourced rows go silent from 2026-12-13 09:02Z. Run the browser-pane refresh (NEXT-SESSION.md, Route B).' && !due.line.includes('\n'), due.line);
+  check('reminder agrees with the ladder: on 2026-12-13 09:01Z the rows are still URGENT, at 09:02Z they are STALE',
+    UP.sourceFreshness({ sourceFetchedAt: '2026-11-21T09:02Z' }, at('2026-12-13T09:01Z')).level === 'URGENT' && UP.sourceFreshness({ sourceFetchedAt: '2026-11-21T09:02Z' }, at('2026-12-13T09:02Z')).level === 'STALE');
+  check('reminder reads the OLDEST live sourced row, and ignores retired rows',
+    U.refreshReminderDue(at('2026-12-03T09:30Z'), [live, { ...live, sym: 'OLD', sourceFetchedAt: '2026-11-02T20:02' }]).fetchedAt === '2026-11-02T20:02'
+    && U.refreshReminderDue(at('2026-12-03T09:30Z'), [{ ...ret, sourceFetchedAt: '2026-10-01T00:00' }]) === null);
+  check('reminder after the cliff says the rows ARE silent', /sourced rows have been SILENT since 2026-12-13 09:02Z/.test(U.refreshReminderDue(at('2026-12-14T00:00Z'), [live]).line));
+  const sends = [], st = {}; let saves = 0;
+  const deps = (o = {}) => ({ force: true, tokens: [live], st, send: async (t) => { sends.push(t); return [{ id: 1 }]; }, save: () => saves++, hasRecipients: () => true, ...o });
+  const quiet = console.log; console.log = () => {};
+  const r0 = await T.refreshReminder(at('2026-12-02T12:00Z'), deps());
+  const r1 = await T.refreshReminder(at('2026-12-03T09:30Z'), deps());
+  const r2 = await T.refreshReminder(at('2026-12-04T09:30Z'), deps());
+  console.log = quiet;
+  check('send: nothing before day 12; ONE DM on day 12 through the telemetry send, stamped to state; not again for the same index',
+    r0 === null && r1?.fetchedAt === '2026-11-21T09:02' && r2 === null && sends.length === 1 && sends[0] === due.line &&st.refreshReminderFor === '2026-11-21T09:02' && saves === 1, JSON.stringify({ sends, st, saves }));
+  const st2 = {}, quietE = console.error; console.error = () => {};
+  await T.refreshReminder(at('2026-12-03T09:30Z'), deps({ st: st2, send: async () => [] }));
+  console.error = quietE;
+  check('send: NOT delivered (recipients exist, no ids) → not stamped, so the next poll retries', !('refreshReminderFor' in st2));
+  const telSrc = readFileSync('src/core/telemetry.js', 'utf8'), idxSrc = readFileSync('src/index.js', 'utf8');
+  check('the reminder goes through sendTelemetry (DM-only, toChannel:false) and runs every poll beside the heartbeat',
+    /\(deps\.send \?\? sendTelemetry\)\(due\.line\)/.test(telSrc) && /const sendTelemetry = \(text\) => broadcast\(text, \{ toChannel: false \}\)/.test(telSrc) && /await refreshReminder\(\)\.catch/.test(idxSrc));
+}
+
 // A block that mutes the console and forgets to restore it hides every section header after it.
 check('the suite ends with console.log and console.error as it started (every mute restored)', console.log === OUT && console.error === ERR);
 console.error = origErr;

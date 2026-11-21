@@ -4,7 +4,7 @@ import { load, getState, save } from './core/store.js';
 import { sweepStaleTmp } from './core/tmp-sweep.js';
 import { startBot } from './core/telegram.js';
 import { dispatch, recordSuppressedRug, checkPendingListings } from './core/dispatcher.js';
-import { dailyDigest, heartbeat } from './core/telemetry.js';
+import { dailyDigest, heartbeat, refreshReminder } from './core/telemetry.js';
 import { assertTierRoutes, checkClassifiersWired, checkVenueCollectors } from './core/routes.js';
 import { LISTING_TIER1 } from './core/dispatcher.js';
 import { checkPaginationGuards } from './core/pagination.js';
@@ -119,6 +119,7 @@ async function pollAll() {
   await checkPendingListings().catch((e) => console.error('[listing] pending re-check failed:', e.message));
   await checkOutcomes().catch(() => {});
   await heartbeat(startedAt).catch(() => {});
+  await refreshReminder().catch((e) => console.error('[refresh-reminder] failed:', e.message));
   await verifyCalendar().catch(() => {});
   backupOutcomes();
   await dailyDigest().catch((e) => console.error('[digest] failed:', e.message));

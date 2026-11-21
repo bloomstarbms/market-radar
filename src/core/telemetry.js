@@ -27,7 +27,7 @@ import { forecastStatus } from '../sources/calendar/forecasts.js';
 import { tmpSweepStatus } from './tmp-sweep.js';
 import { flowsStatus } from '../sources/etf/flows.js';
 import { cadenceStatus } from '../sources/calendar/cadence-watch.js';
-import { unlockCoverage, sourcedFiring } from '../sources/calendar/unlocks.js';
+import { unlockCoverage, sourcedFiring, refreshReminderDue } from '../sources/calendar/unlocks.js';
 import { suspensionNoticeStatus } from '../sources/cex/announcements.js';
 import { perpListStatus } from '../sources/cex/perp-watch.js';
 import { fundingNoticeStatus } from '../sources/cex/funding.js';
@@ -311,6 +311,29 @@ export function buildHeartbeat(now = Date.now(), deps = {}) {
       'Reading: healthy funnel + no pushes = correctly quiet. Empty funnel, a stale collector, an unsent non-empty digest pool, a stalled accumulator or a missing backup = broken — investigate.',
     ],
   };
+}
+
+// REFRESH REMINDER (2026-11-21). One standalone DM line when the unlock index reaches
+// SOURCE_REMIND_DAYS, sent ONCE per index (keyed by its fetch stamp) through the heartbeat's
+// DM-only send. The 18 Nov reminder was a desktop task, and it only fires while the app is
+// open; this one goes from the bot. The ladder's ⚠️/🚨 lines in the heartbeat are unchanged.
+// Marked delivery-gated like the heartbeat: not delivered → retried next poll. Checked at
+// most every 10 minutes (it reads unlocks.json).
+let lastReminderCheck = 0;
+export async function refreshReminder(now = Date.now(), deps = {}) {
+  if (!deps.force && now - lastReminderCheck < 10 * 60e3) return null;
+  lastReminderCheck = now;
+  const due = refreshReminderDue(now, deps.tokens ?? null);
+  if (!due) return null;
+  const st = deps.st ?? getState();
+  if (st.refreshReminderFor === due.fetchedAt) return null;
+  const ids = await (deps.send ?? sendTelemetry)(due.line);
+  const recipients = deps.hasRecipients ?? (() => hasRecipients(false));
+  if (ids.length) console.log(`[refresh-reminder] sent to ${ids.length} recipient(s): ${due.line}`);
+  else if (recipients()) { console.error('[refresh-reminder] not delivered; retried next poll'); return due; }
+  st.refreshReminderFor = due.fetchedAt;
+  (deps.save ?? save)();
+  return due;
 }
 
 // Fires on schedule EVEN WHEN EVERY NUMBER IS ZERO — a heartbeat that only appears

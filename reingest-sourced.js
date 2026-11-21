@@ -19,12 +19,17 @@ import { pathToFileURL } from 'node:url';
 // Pure: compare two unlocks.json token lists row by row, by KEY. Values are expected to change on
 // a re-ingest (sourceEvents, sourceFetchedAt); a key that disappears is the ORDER-class loss.
 export function rowKeyDiff(pre, post) {
-  const out = { lost: [], added: [], missingRows: [], stageFlips: [], firstEventMoved: [] };
+  const out = { lost: [], added: [], missingRows: [], stageFlips: [], firstEventMoved: [], reopened: [], stillRetired: [] };
   const by = new Map(post.map((t) => [t.sym, t]));
   for (const a of pre) {
     const b = by.get(a.sym);
     if (!b) { out.missingRows.push(a.sym); continue; }
-    const lost = Object.keys(a).filter((k) => !(k in b)), added = Object.keys(b).filter((k) => !(k in a));
+    // An index-exhausted row re-opened by this run drops retired/retiredAt ON PURPOSE: that is
+    // the re-opening, reported as such, not a lost key. Every other key is still checked.
+    const reopen = a.retired === 'index-exhausted' && !b.retired;
+    if (reopen) out.reopened.push(a.sym);
+    else if (a.retired === 'index-exhausted') out.stillRetired.push(a.sym);
+    const lost = Object.keys(a).filter((k) => !(k in b) && !(reopen && (k === 'retired' || k === 'retiredAt'))), added = Object.keys(b).filter((k) => !(k in a));
     if (lost.length) out.lost.push({ sym: a.sym, keys: lost });
     if (added.length) out.added.push({ sym: a.sym, keys: added });
     if (a.stage !== b.stage) out.stageFlips.push({ sym: a.sym, from: a.stage, to: b.stage });
@@ -38,7 +43,9 @@ const IS_CLI = process.argv[1] && import.meta.url === pathToFileURL(process.argv
 if (IS_CLI) {
   const asked = process.argv.slice(2).map((s) => s.toUpperCase());
   const before = JSON.parse(readFileSync('unlocks.json', 'utf8'));
-  const sourced = before.tokens.filter((t) => t.provenance === 'sourced' && !t.retired).map((t) => t.sym);
+  // Retired 'index-exhausted' rows are re-ingested too: promote-unlock.js re-opens one whose index
+  // now lists a future event and leaves the rest unchanged. Any other retirement stays out.
+  const sourced = before.tokens.filter((t) => t.provenance === 'sourced' && (!t.retired || t.retired === 'index-exhausted')).map((t) => t.sym);
   const syms = asked.length ? asked : sourced;
   const notSourced = syms.filter((s) => !sourced.includes(s));
   if (notSourced.length) { console.error(`not sourced rows (refused): ${notSourced.join(', ')}`); process.exit(1); }
@@ -65,7 +72,8 @@ if (IS_CLI) {
   console.log(`  added keys: ${d.added.length ? d.added.map((x) => `${x.sym} [${x.keys.join(', ')}]`).join(' · ') : 'none'}`);
   console.log(`  missing rows: ${d.missingRows.join(', ') || 'none'}`);
   console.log(`  stage flips: ${d.stageFlips.length ? d.stageFlips.map((x) => `${x.sym} ${x.from}->${x.to}`).join(' · ') : 'none'} (expected ones are fine; an unexpected one is a question for the operator)`);
-  console.log(`  first sourced event moved: ${d.firstEventMoved.length ? d.firstEventMoved.map((x) => `${x.sym} ${x.from}->${x.to}`).join(' · ') : 'none'}`);
+  console.log(`  retired index-exhausted: re-opened ${d.reopened.join(', ') || 'none'} · still retired ${d.stillRetired.join(', ') || 'none'}`);
+  console.log(`  first sourced event moved:${d.firstEventMoved.length ? d.firstEventMoved.map((x) => `${x.sym} ${x.from}->${x.to}`).join(' · ') : 'none'}`);
   if (operatorLines.length) console.log(`\n[OPERATOR] lines (re-run detect-cliff-cluster.js and CHECK its pages before re-stamping):\n${operatorLines.join('\n')}`);
   const bad = d.lost.length || d.missingRows.length || failed.length;
   console.log(bad ? `\nNOT CLEAN: ${failed.length ? `promote-unlock failed for ${failed.join(', ')}; ` : ''}restore with: copy ${aside} over unlocks.json, then find out why` : '\nCLEAN: no row lost a key. Next: node derive-pressure-floor.js (step 7).');

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { config, ROOT } from '../../config.js';
 import { dispatch, renderMessage } from '../../core/dispatcher.js';
 import { loadWatchState, activeDemotions, observedAround, retrospectiveLine, loadRecheckState, effectiveSourced } from './cadence-watch.js';
-import { sourceIsStale, SOURCE_STALE_DAYS, pressureStage, falsifierLine, MIN_FALSIFIER_MARGIN, sourceFreshness, sourceCoverage, SOURCE_STALE_DAYS as STALE_D, UNVERIFIABLE_MECHANISMS } from '../../core/unlock-promote.js';
+import { sourceIsStale, SOURCE_STALE_DAYS, pressureStage, falsifierLine, MIN_FALSIFIER_MARGIN, sourceFreshness, sourceCoverage, SOURCE_STALE_DAYS as STALE_D, UNVERIFIABLE_MECHANISMS, SOURCE_REMIND_DAYS } from '../../core/unlock-promote.js';
 
 const FILE = join(ROOT, 'unlocks.json');
 // STAGE TIERING (coverage-session Part 3): at 25+ tracked tokens, un-tiered monthly
@@ -93,6 +93,25 @@ function strengthClause(t) {
 // inside the next seven days, using the row's EFFECTIVE stage (pressure rule
 // applied), not its stored one.
 export const firstFive = (xs) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? ` +${xs.length - 5} more` : '');
+// REFRESH REMINDER (2026-11-21): the one-line DM that the refresh is due, from SOURCE_REMIND_DAYS
+// on the OLDEST live sourced row's fetch stamp (the same row the ladder reports). null before then.
+// Keyed by that stamp so it is sent once per index. The silent moment is the ladder's own:
+// STALE when the whole-day age exceeds SOURCE_STALE_DAYS, i.e. at fetchedAt + (STALE + 1) days.
+// The stamps are written in UTC without a zone, so they are read as UTC here.
+export function refreshReminderDue(now = Date.now(), tokens = null) {
+  if (!tokens) { try { tokens = JSON.parse(readFileSync(join(ROOT, 'unlocks.json'), 'utf8')).tokens; } catch { tokens = []; } }
+  const utc = (s) => Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(String(s)) ? s : `${s}Z`);
+  const oldest = (tokens || []).filter((t) => t?.provenance === 'sourced' && !t.retired && Number.isFinite(utc(t.sourceFetchedAt)))
+    .sort((a, b) => utc(a.sourceFetchedAt) - utc(b.sourceFetchedAt))[0];
+  if (!oldest) return null;
+  const at = utc(oldest.sourceFetchedAt), ageDays = Math.floor((now - at) / 86400e3);
+  if (ageDays < SOURCE_REMIND_DAYS) return null;
+  const silentAt = new Date(at + (STALE_D + 1) * 86400e3).toISOString().slice(0, 16).replace('T', ' ');
+  const silent = ageDays > STALE_D;
+  return { fetchedAt: oldest.sourceFetchedAt, ageDays, silentAt,
+    line: `🔔 Unlock index refresh due: index fetched ${oldest.sourceFetchedAt}Z is ${ageDays}d old; ${silent ? `sourced rows have been SILENT since ${silentAt}Z` : `sourced rows go silent from ${silentAt}Z`}. Run the browser-pane refresh (NEXT-SESSION.md, Route B).` };
+}
+
 export function sourcedFiring(now = Date.now(), tokens = null) {
   if (!tokens) { try { tokens = JSON.parse(readFileSync(join(ROOT, 'unlocks.json'), 'utf8')).tokens; } catch { tokens = []; } }
   const rc = loadRecheckState();
