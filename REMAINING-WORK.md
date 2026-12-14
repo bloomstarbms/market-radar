@@ -1,5 +1,5 @@
 <!-- PREMISE
-Written against: v0.37.26
+Written against: v0.37.27
 Tracks: live
 Reviewed: 2026-08-29
 Assumes:

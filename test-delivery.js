@@ -929,7 +929,10 @@ console.log('50. CHANNEL SPLIT — public channel carries facts and calls only; 
   const tele = readFileSync('src/core/telemetry.js', 'utf8');
   check('telemetry.js routes every send through sendTelemetry (DM-only)', (tele.match(/\bbroadcast\(/g) || []).length === 1 && /const sendTelemetry = \(text\) => broadcast\(text, \{ toChannel: false \}\)/.test(tele) && (tele.match(/sendTelemetry\(/g) || []).length === 2 /* digest + heartbeat */);
   const cw = dmOnly('src/sources/calendar/cadence-watch.js');
-  check('cadence-watch.js: every verdict broadcast is DM-only (CONFIRM/PARTIAL/DEMOTE/review/source)', cw.n >= 6 && cw.bad.length === 0, cw.bad.map((b) => b.slice(0, 60)).join(' | '));
+  // 2026-12-14: the verdict DMs go through unlockDM (the unlock mute), whose ONE send is DM-only.
+  const cwSrc = readFileSync('src/sources/calendar/cadence-watch.js', 'utf8');
+  check('cadence-watch.js: every verdict DM (CONFIRM/PARTIAL/DEMOTE/review/source) goes through unlockDM, and its one send is DM-only',
+    (cwSrc.match(/await unlockDM\(/g) || []).length >= 6 && cw.n === 0 && /return \(deps\.send \?\? broadcast\)\(formatAlert\(alert\), \{ toChannel: false \}\);/.test(cwSrc), `unlockDM calls ${(cwSrc.match(/await unlockDM\(/g) || []).length}, direct broadcasts ${cw.n}`);
   check('CONFIRM verdicts are now sent (cadence and cliff), not only summarised', /cadence window \$\{mKey\} CONFIRMED/.test(readFileSync('src/sources/calendar/cadence-watch.js', 'utf8')) && /cliff \$\{c\.date\} CONFIRMED/.test(readFileSync('src/sources/calendar/cadence-watch.js', 'utf8')));
   check('the digest marks itself sent against DM recipients, not channel', /hasRecipients\(false\)/.test(tele.split('Daily digest')[1].slice(0, 400)));
   // Public-push ledger: channel deliveries only, 24h, injected into the heartbeat.
@@ -2813,7 +2816,7 @@ console.log('73. HYPERLIQUID — listings on a persisted baseline, funding in it
   const young = h.oiThreshold(Array(100).fill(40)), old = h.oiThreshold(Array(200).fill(40)), quiet = h.oiThreshold(Array(200).fill(2));
   check('oiThreshold: under 7 days of own samples it is NOT mature (digest only) and uses the floor', !young.mature && young.thresh === h.RULES.oiFloorPct && young.n === 100);
   check('oiThreshold: mature uses max(floor, own p99) — a noisy market earns a higher bar, a quiet one keeps the floor', old.mature && old.thresh === 40 && quiet.thresh === h.RULES.oiFloorPct);
-  check('the OI push is gated on maturity in the poll path (immature -> digestPool, never dispatch)', /if \(!t\.mature\) \{[\s\S]{0,400}digestPool[\s\S]{0,300}continue;/.test(src));
+  check('the OI push is gated on maturity in the poll path (immature -> digestPool, or state.oiLog while OI notices are muted; never dispatch)', /if \(!t\.mature\) \{[\s\S]{0,700}if \(!noticesOn\('oi'\)\) \{ noteMuted\('oi'[\s\S]{0,300}continue; \}\s*\(st\.digestPool \?\?= \[\]\)\.push\([\s\S]{0,300}continue;/.test(src));
   check('the funding floor is Binance\'s converted, not re-chosen: 0.5%/8h = 0.0625%/h', h.RULES.fundingFloorPctH === 0.0625);
   // Funding history paging, with a counting stub.
   let calls = 0;
@@ -4489,7 +4492,9 @@ console.log('99. deposit/withdrawal notices are detected and logged, sent nowher
   try {
     live.suspensionLog = [{ ts: Date.now() - 3600e3, venue: 'fx', action: 'muted' }, { ts: Date.now() - 30 * 3600e3, venue: 'fx', action: 'muted' }];
     const hbS = buildHeartbeat(Date.now(), { rows: [], drops: { byReason: {} }, bugs: 0, startedAt: Date.now(), digest: ZERO_DIGEST });
-    check('buildHeartbeat carries exactly "Deposit/withdrawal notices: muted · 1 seen 24h" (the 30h-old one is outside the window)', hbS.lines.includes('Deposit/withdrawal notices: muted · 1 seen 24h'));
+    // 2026-12-14: one "Muted:" line for the four muted classes (src/core/muted.js).
+    const mutedLine = hbS.lines.find((l) => l.startsWith('Muted: '));
+    check('buildHeartbeat carries "deposit/withdrawal 1" in the one "Muted:" line (the 30h-old one is outside the window)', / · deposit\/withdrawal 1 \(seen 24h each\)/.test(mutedLine ?? ''), mutedLine);
   } finally { live.suspensionLog = savedLog; }
   const routes = readFileSync('src/core/routes.js', 'utf8');
   check('routes.js describes SUSPENSION as muted by default', /SUSPENSION: 'MUTED by default \(config\.suspensionNotices\)/.test(routes));
@@ -4957,7 +4962,8 @@ console.log('106. funding-rate notices muted by default: detected, logged, measu
     && logged[0] === '[funding] extreme muted (config.fundingNotices off) · binance ZZFUNDUSDT -0.900%/8h · entered', logged[0]);
   check('heartbeat: "Funding-rate notices: muted · N seen 24h", and the count rises', before.line === 'Funding-rate notices: muted · 0 seen 24h' && fu.fundingNoticeStatus(st, t + 120e3, false).line === 'Funding-rate notices: muted · 2 seen 24h'
     && fu.fundingNoticeStatus(st, t + 25 * 3600e3, false).n === 0 && fu.fundingNoticeStatus(st, t + 120e3, true).line === 'Funding-rate notices: ON · 2 seen 24h');
-  check('the heartbeat carries the line', buildHeartbeat(Date.now(), { rows: [], fundingNotices: { line: 'FN-LINE' } }).lines.includes('FN-LINE'));
+  // 2026-12-14: the funding count is in the one "Muted:" line (fixture 109 asserts its text).
+  check('the heartbeat carries the line', buildHeartbeat(Date.now(), { rows: [], muted: { line: 'FN-LINE' } }).lines.includes('FN-LINE'));
 
   // ---- the gate, through the REAL dispatch (sending off): muted sends nothing, flag on sends
   const tok = config.telegramToken, flag = config.fundingNotices;
@@ -4979,9 +4985,11 @@ console.log('106. funding-rate notices muted by default: detected, logged, measu
 
   // ---- every funding path goes through the gate, before the escalation edit and the send
   const dsrc = readFileSync('src/core/dispatcher.js', 'utf8');
-  const gateAt = dsrc.indexOf("if (alert.type === 'FUNDING' && !config.fundingNotices)");
+  // 2026-12-14: the funding gate is the generalised mute gate (FUNDING, OI, CASCADE, UNLOCK).
+  const gateAt = dsrc.indexOf('if (muteClass && !noticesOn(muteClass))');
+  const { MUTE_CLASS } = await import('./src/core/dispatcher.js');
   check('the gate sits after admit and BEFORE both the escalation edit and the send, and covers both sources (type FUNDING: CEX and PERPDEX)',
-    gateAt > dsrc.indexOf('const verdict = admit(alert)') && gateAt < dsrc.indexOf("if (verdict.mode === 'escalate')") && gateAt < dsrc.indexOf('ids = await broadcast(text, { operatorText })'));
+    MUTE_CLASS.FUNDING === 'funding' && gateAt > 0 && gateAt > dsrc.indexOf('const verdict = admit(alert)')&& gateAt < dsrc.indexOf("if (verdict.mode === 'escalate')") && gateAt < dsrc.indexOf('ids = await broadcast(text, { operatorText })'));
   check('Binance (funding.js) and Hyperliquid both log the extreme with noteFunding BEFORE dispatching it',
     /noteFunding\(\{ venue: 'binance'[\s\S]{0,200}\n\s*if \(await dispatch\(\{/.test(readFileSync('src/sources/cex/funding.js', 'utf8')) && /noteFunding\(\{ venue: 'hyperliquid'[\s\S]{0,200}\n\s*if \(await dispatch\(\{ source: 'PERPDEX', type: 'FUNDING'/.test(readFileSync('src/sources/perp/hyperliquid.js', 'utf8')));
   check('inputs unaffected: CONFLUENCE takes no funding input, and the digest reads only listing-deferred rows (a muted row never enters it)',
@@ -5113,7 +5121,8 @@ console.log('108. index-exhausted retirement (YB) is re-opened by a re-ingest; t
     && U.refreshReminderDue(at('2026-12-03T09:30Z'), [{ ...ret, sourceFetchedAt: '2026-10-01T00:00' }]) === null);
   check('reminder after the cliff says the rows ARE silent', /sourced rows have been SILENT since 2026-12-13 09:02Z/.test(U.refreshReminderDue(at('2026-12-14T00:00Z'), [live]).line));
   const sends = [], st = {}; let saves = 0;
-  const deps = (o = {}) => ({ force: true, tokens: [live], st, send: async (t) => { sends.push(t); return [{ id: 1 }]; }, save: () => saves++, hasRecipients: () => true, ...o });
+  // enabled: true — these checks are the SEND path (UNLOCK_NOTICES=1); fixture 110 covers the mute.
+  const deps = (o = {}) => ({ force: true, enabled: true, tokens: [live], st, send: async (t) => { sends.push(t); return [{ id: 1 }]; }, save: () => saves++, hasRecipients: () => true, ...o });
   const quiet = console.log; console.log = () => {};
   const r0 = await T.refreshReminder(at('2026-12-02T12:00Z'), deps());
   const r1 = await T.refreshReminder(at('2026-12-03T09:30Z'), deps());
@@ -5128,6 +5137,119 @@ console.log('108. index-exhausted retirement (YB) is re-opened by a re-ingest; t
   const telSrc = readFileSync('src/core/telemetry.js', 'utf8'), idxSrc = readFileSync('src/index.js', 'utf8');
   check('the reminder goes through sendTelemetry (DM-only, toChannel:false) and runs every poll beside the heartbeat',
     /\(deps\.send \?\? sendTelemetry\)\(due\.line\)/.test(telSrc) && /const sendTelemetry = \(text\) => broadcast\(text, \{ toChannel: false \}\)/.test(telSrc) && /await refreshReminder\(\)\.catch/.test(idxSrc));
+}
+
+console.log('109. open-interest notices muted by default (Hyperliquid OI and CASCADE): detected, logged, measured, counted, never sent; OI_NOTICES=1 sends again');
+{
+  const { dispatch: realDispatch, MUTE_CLASS } = await import('./src/core/dispatcher.js');
+  const M = await import('./src/core/muted.js');
+  const { buildHeartbeat } = await import('./src/core/telemetry.js');
+  const { allOutcomes } = await import('./src/core/outcomes.js');
+  const { config: cfg } = await import('./src/config.js');
+  check('the flag defaults OFF and reads OI_NOTICES like FUNDING_NOTICES', /oiNotices: \['1', 'true', 'yes'\]\.includes\(\(process\.env\.OI_NOTICES \|\| ''\)\.toLowerCase\(\)\)/.test(readFileSync('src/config.js', 'utf8')) && (process.env.OI_NOTICES ? true : cfg.oiNotices === false));
+  check('the mute map: OI and CASCADE are the OI class; FUNDING and UNLOCK their own; nothing else is muted (listings, delistings, TGE, macro, flows, follows, CONFLUENCE untouched)',
+    JSON.stringify(MUTE_CLASS) === '{"FUNDING":"funding","OI":"oi","CASCADE":"oi","UNLOCK":"unlock"}');
+
+  // ---- the gate, through the REAL dispatch (sending off)
+  const tok = config.telegramToken, flag = config.oiNotices;
+  config.telegramToken = '';
+  const oiAlert = (sym) => ({ source: 'PERPDEX', type: 'OI', severity: 'MEDIUM', key: `hyperliquid:${sym}`, cooldownMin: 240,
+    title: `📊 OPEN INTEREST MOVE · Hyperliquid ${sym} +31.0% in 1h`, lines: ['OI $4.1M → $5.4M'], track: { kind: 'cex', exchange: 'hyperliquid', symbol: sym, price: 2.5 } });
+  const cascade = (sym) => ({ source: 'CEX', type: 'CASCADE', severity: 'MEDIUM', key: sym, cooldownMin: 60,
+    title: `${sym.replace('USDT', '')} deleveraging: OI −5.2%, price -3.1%`, lines: ['Open interest collapsed 5.2% — leveraged positions force-closed'], track: { kind: 'cex', exchange: 'binance', symbol: sym, price: 1.2 } });
+  const st = getState(), n0 = (st.oiLog || []).length, t0 = Date.now();
+  config.oiNotices = false;
+  const mOI = await realDispatch(oiAlert('ZZOIMUTE'));
+  const mCas = await realDispatch(cascade('ZZCASMUTEUSDT'));
+  const rowOI = allOutcomes().filter((r) => r.symbol === 'ZZOIMUTE').at(-1), rowCas = allOutcomes().filter((r) => r.symbol === 'ZZCASMUTEUSDT').at(-1);
+  const logged = (getState().oiLog || []).slice(n0);
+  check('muted (default): neither the Hyperliquid OI move nor the CASCADE message is sent; both mark their cooldown',
+    mOI === false && mCas === false && onCooldown('PERPDEX:OI:hyperliquid:ZZOIMUTE', 240) && onCooldown('CEX:CASCADE:ZZCASMUTEUSDT', 60));
+  check('muted: each is recorded in state.oiLog (action muted) with its source, type and title',
+    logged.length === 2 && logged.every((e) => e.action === 'muted') && logged[0].type === 'OI' && logged[1].type === 'CASCADE' && /deleveraging: OI −5\.2%/.test(logged[1].title), JSON.stringify(logged));
+  check('muted, the OUTCOMES input keeps working: both rows are still written (suppressed "muted:config")', rowOI?.suppressed === 'muted:config' && rowOI.type === 'OI' && rowCas?.suppressed === 'muted:config' && rowCas.type === 'CASCADE', JSON.stringify([rowOI ?? null, rowCas ?? null]));
+  const mutedNow = M.mutedStatus(getState(), Date.now(), { funding: false, oi: false, unlock: false, suspension: false });
+  check('heartbeat: the OI count in the "Muted:" line rises with each withheld message', mutedNow.counts.oi >= 2 && mutedNow.counts.oi === (getState().oiLog || []).filter((e) => Date.now() - e.ts < 24 * 3600e3).length && / · OI \d+ · /.test(mutedNow.line), mutedNow.line);
+  config.oiNotices = true;
+  const sOI = await realDispatch(oiAlert('ZZOISEND'));
+  const sCas = await realDispatch(cascade('ZZCASSENDUSDT'));
+  const rowS = allOutcomes().filter((r) => r.symbol === 'ZZOISEND').at(-1);
+  config.oiNotices = flag; config.telegramToken = tok;
+  check('OI_NOTICES=1: the same alerts are dispatched again (true), the row unsuppressed, nothing more in oiLog',
+    sOI === true && sCas === true && rowS?.suppressed === null && (getState().oiLog || []).length === n0 + 2);
+
+  // ---- the line, its text, and the poll-side digest path
+  const fake = { fundingLog: [{ ts: t0 - 3600e3 }], oiLog: [{ ts: t0 - 60e3 }, { ts: t0 - 120e3 }, { ts: t0 - 30 * 3600e3 }], unlockLog: [{ ts: t0 - 60e3 }], suspensionLog: [] };
+  check('heartbeat line: "Muted: funding 1 · OI 2 · unlocks 1 · deposit/withdrawal 0 (seen 24h each)" (the 30h-old entry is outside)',
+    M.mutedStatus(fake, t0, { funding: false, oi: false, unlock: false, suspension: false }).line === 'Muted: funding 1 · OI 2 · unlocks 1 · deposit/withdrawal 0 (seen 24h each)', M.mutedStatus(fake, t0, { funding: false, oi: false, unlock: false, suspension: false }).line);
+  check('a class turned ON leaves the muted list and is shown sending, with its count',
+    M.mutedStatus(fake, t0, { funding: false, oi: true, unlock: false, suspension: false }).line === 'Muted: funding 1 · unlocks 1 · deposit/withdrawal 0 (seen 24h each) · sending: OI 2');
+  check('the heartbeat carries the one "Muted:" line, and no longer the separate funding and deposit/withdrawal lines',
+    (() => { const l = buildHeartbeat(Date.now(), { rows: [], drops: { byReason: {} }, bugs: 0, startedAt: Date.now(), digest: ZERO_DIGEST }).lines; return l.filter((x) => x.startsWith('Muted: ')).length === 1 && !l.some((x) => /^(Funding-rate|Deposit\/withdrawal) notices:/.test(x)); })());
+  const hl = readFileSync('src/sources/perp/hyperliquid.js', 'utf8');
+  check('Hyperliquid: a maturing OI move is logged to state.oiLog instead of entering the digest while muted; the hourly sample history accrues before that branch',
+    /if \(!noticesOn\('oi'\)\) \{ noteMuted\('oi', \{ source: 'PERPDEX', type: 'OI', route: 'digest \(maturing\)'/.test(hl) && hl.indexOf('h.d.push(') < hl.indexOf("if (!noticesOn('oi'))"));
+  check('inputs unaffected: CONFLUENCE takes no OI input, and the digest reads only listing-deferred rows',
+    !/\bOI\b|openInterest|hyperliquid|CASCADE/.test(readFileSync('src/core/confluence.js', 'utf8')));
+}
+
+console.log('110. unlock notices muted by default (every UNLOCK message, the watch DMs, the refresh reminder): detected, logged, counted, never sent; the watches keep running; UNLOCK_NOTICES=1 sends again');
+{
+  const { dispatch: realDispatch } = await import('./src/core/dispatcher.js');
+  const M = await import('./src/core/muted.js');
+  const CW = await import('./src/sources/calendar/cadence-watch.js');
+  const T = await import('./src/core/telemetry.js');
+  const { config: cfg } = await import('./src/config.js');
+  check('the flag defaults OFF and reads UNLOCK_NOTICES', /unlockNotices: \['1', 'true', 'yes'\]\.includes\(\(process\.env\.UNLOCK_NOTICES \|\| ''\)\.toLowerCase\(\)\)/.test(readFileSync('src/config.js', 'utf8')) && (process.env.UNLOCK_NOTICES ? true : cfg.unlockNotices === false));
+
+  // ---- reminders (verified + sourced, CoinMarketCal, exchange notices: all type UNLOCK) through the REAL dispatch
+  const tok = config.telegramToken, flag = config.unlockNotices;
+  config.telegramToken = '';
+  const rem = (sym, lead) => ({ source: 'CAL', type: 'UNLOCK', severity: 'MEDIUM', key: `${sym}:2026-12-20:${lead}:sourced`, cooldownMin: 2 * 24 * 60,
+    title: `📅 UNLOCK · ${sym} cliff 2026-12-20 (T-${lead}d)`, lines: ['5.0% of max supply'] });
+  const n0 = (getState().unlockLog || []).length;
+  config.unlockNotices = false;
+  const m7 = await realDispatch(rem('ZZUNL', 7)), m1 = await realDispatch(rem('ZZUNL', 1));
+  const cmc = await realDispatch({ source: 'CAL', type: 'UNLOCK', severity: 'HIGH', key: 'zzcmc:2026-12-20', cooldownMin: 6 * 24 * 60, title: 'ZZC: Token Unlock — 2026-12-20 (6d)', lines: ['Token unlock ahead'] });
+  const ex = await realDispatch({ source: 'ANN', type: 'UNLOCK', severity: 'HIGH', key: 'zzann:1', title: 'Token unlock notice · ZZX', lines: ['x'] });
+  const log = (getState().unlockLog || []).slice(n0);
+  check('muted (default): the T-7d and T-1d reminders, a CoinMarketCal unlock and an exchange unlock notice are none of them sent',
+    m7 === false && m1 === false && cmc === false && ex === false);
+  check('muted: each is logged once in state.unlockLog with its title, and its cooldown is marked (no retry storm)',
+    log.length === 4 && log.every((e) => e.action === 'muted' && e.type === 'UNLOCK') && /T-7d/.test(log[0].title) && onCooldown('CAL:UNLOCK:ZZUNL:2026-12-20:7:sourced', 2 * 24 * 60), JSON.stringify(log.map((e) => e.title)));
+  config.unlockNotices = true;
+  const s0 = await realDispatch(rem('ZZUNL', 0));
+  config.unlockNotices = flag; config.telegramToken = tok;
+  check('UNLOCK_NOTICES=1: the T-0 reminder is dispatched again (true), nothing more in unlockLog', s0 === true && (getState().unlockLog || []).length === n0 + 4);
+
+  // ---- the watch DMs (unlockDM) and the refresh reminder
+  const st = {}, sends = [], lines = [];
+  const dem = { source: 'SYS', type: 'CADENCE', severity: 'MEDIUM', title: 'ZZW unlock row auto-demoted — cadence window passed empty', lines: ['Coverage change, not a market event.'] };
+  const idsMuted = await CW.unlockDM(dem, { enabled: false, st, log: (s) => lines.push(s), send: async (t, o) => { sends.push([t, o]); return [{ id: 1 }]; } });
+  check('a watch DM muted: nothing sent; ONE muted id returned so the caller\'s "notified" stamp advances (no replay when re-enabled); logged to bot.log and state.unlockLog',
+    sends.length === 0 && idsMuted.length === 1 && idsMuted[0].muted === true && st.unlockLog.length === 1 && st.unlockLog[0].route === 'operator DM'
+    && /^\[unlock\] notice muted \(config\.unlockNotices off, UNLOCK_NOTICES=1 sends\) · SYS:CADENCE · operator DM · ZZW unlock row auto-demoted/.test(lines[0]), lines[0]);
+  const idsOn = await CW.unlockDM(dem, { enabled: true, st, send: async (t, o) => { sends.push([t, o]); return [{ id: 7 }]; } });
+  check('a watch DM with UNLOCK_NOTICES=1: sent, DM-only, formatted as before', sends.length === 1 && sends[0][1].toChannel === false && /auto-demoted/.test(sends[0][0]) && idsOn[0].id === 7 && st.unlockLog.length === 1);
+  const cwSrc = readFileSync('src/sources/calendar/cadence-watch.js', 'utf8');
+  check('the watch still stamps its state from the returned ids (review-expired and window DEMOTE/PARTIAL: notified on ids.length)',
+    /const ids = await unlockDM\(\{[\s\S]{0,700}if \(ids\.length\) \{ dem\.notified = true; dirty = true; \}/.test(cwSrc) && /const ids = await unlockDM\(\{[\s\S]{0,900}if \(ids\.length\) \{ st\.months\[t\.sym\]\[mKey\]\.notified = true; dirty = true; \}/.test(cwSrc));
+  const live = { sym: 'LIV', provenance: 'sourced', source: 'defillama', sourceFetchedAt: '2026-11-21T09:02', chain: 'ethereum', stage: 'STANDARD', mechanism: 'pending', maxSupply: 1e9, sourceEvents: [{ t: Date.parse('2026-12-20T00:00:00Z') / 1000, type: 'cliff', n: 5e7 }] };
+  const rs = {}, rsends = []; let saves = 0;
+  const quiet = console.log; console.log = () => {};
+  const r = await T.refreshReminder(Date.parse('2026-12-03T09:30Z'), { force: true, tokens: [live], st: rs, save: () => saves++, send: async (t) => { rsends.push(t); return [{ id: 1 }]; } });
+  console.log = quiet;
+  check('the refresh reminder muted (default): not sent, logged to state.unlockLog, and stamped handled for this index',
+    r?.muted === true && rsends.length === 0 && rs.unlockLog?.length === 1 && rs.unlockLog[0].type === 'REFRESH_REMINDER' && rs.refreshReminderFor === '2026-11-21T09:02' && saves === 1);
+
+  // ---- what keeps running, and the heartbeat's unlock health
+  const idx = readFileSync('src/index.js', 'utf8'), tel = readFileSync('src/core/telemetry.js', 'utf8');
+  check('the background keeps running: pollUnlocks, pollCadence, pollSourceRecheck and pollCliffWatch are all still polled',
+    ['pollUnlocks()', 'pollCadence()', 'pollSourceRecheck()', 'pollCliffWatch()'].every((p) => idx.includes(p)));
+  check('the heartbeat keeps the unlock health lines (coverage, sourced firing, cadence, verdict corrections) beside the Muted line',
+    /\(deps\.coverage \?\? unlockCoverage\(\)\)\.line/.test(tel) && /\(deps\.sourcedFiring \?\? sourcedFiring\(\)\)\.line/.test(tel) && /\(deps\.cadence \?\? cadenceStatus\(\)\)\.line/.test(tel) && /\(deps\.muted \?\? mutedStatus\(getState\(\), now\)\)\.line/.test(tel));
+  const hb = M.mutedStatus({ unlockLog: [{ ts: Date.now() - 60e3 }, { ts: Date.now() - 120e3 }] }, Date.now(), { funding: false, oi: false, unlock: false, suspension: false });
+  check('heartbeat: the unlock count rises', hb.counts.unlock === 2 && / · unlocks 2 · /.test(hb.line), hb.line);
 }
 
 // A block that mutes the console and forgets to restore it hides every section header after it.

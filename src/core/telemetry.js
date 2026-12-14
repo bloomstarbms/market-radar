@@ -28,9 +28,8 @@ import { tmpSweepStatus } from './tmp-sweep.js';
 import { flowsStatus } from '../sources/etf/flows.js';
 import { cadenceStatus } from '../sources/calendar/cadence-watch.js';
 import { unlockCoverage, sourcedFiring, refreshReminderDue } from '../sources/calendar/unlocks.js';
-import { suspensionNoticeStatus } from '../sources/cex/announcements.js';
+import { mutedStatus, noticesOn, noteMuted } from './muted.js';
 import { perpListStatus } from '../sources/cex/perp-watch.js';
-import { fundingNoticeStatus } from '../sources/cex/funding.js';
 import { verdictCorrections } from '../sources/calendar/cadence-watch.js';
 
 const DIGEST_HOUR = Number(process.env.DIGEST_HOUR_UTC ?? 18);
@@ -278,11 +277,10 @@ export function buildHeartbeat(now = Date.now(), deps = {}) {
           + (x.overdue ? ` · ${x.mark} ${x.xstockSinceReview} xStock unreviewed ${x.reviewAgeD === null ? '(never reviewed)' : `for ${x.reviewAgeD.toFixed(0)}d`} — run node review-exclusions.js` : '')
           + (x.seen24h === 0 && !looking ? ' · 🚨 zero with NO live text feed — not looking, not clean' : '');
       })(),
-      // Muted by default (2026-11-03): the notices are not sent, so their count is the only
-      // place the detector's pulse is visible.
-      (deps.suspensionNotices ?? suspensionNoticeStatus(getState(), now)).line,
-      // Muted by default (2026-11-17): the count is the only place the funding detector's pulse shows.
-      (deps.fundingNotices ?? fundingNoticeStatus(getState(), now)).line,
+      // Muted by default — deposit/withdrawal (2026-11-03), funding (2026-11-17), OI and unlocks
+      // (2026-12-14). The messages are not sent, so these counts are the only place the detectors'
+      // pulse is visible. One line for the four (src/core/muted.js).
+      (deps.muted ?? mutedStatus(getState(), now)).line,
       // One line per watched futures list: size, age, what it found, what it refused.
       ...(deps.perpLists ?? perpListStatus(getState(), now)).lines,
       // Behavioural rows carry their falsifier; this line is the falsifier's own
@@ -327,6 +325,15 @@ export async function refreshReminder(now = Date.now(), deps = {}) {
   if (!due) return null;
   const st = deps.st ?? getState();
   if (st.refreshReminderFor === due.fetchedAt) return null;
+  // UNLOCK NOTICES MUTED (2026-12-14): the reminder is an unlock DM. Logged to bot.log and
+  // state.unlockLog, stamped as handled for this index, not sent. The heartbeat's ladder line
+  // (⚠️ 14d / 🚨 18d / STALE) still carries the same fact every day.
+  if (!(deps.enabled ?? noticesOn('unlock'))) {
+    noteMuted('unlock', { source: 'SYS', type: 'REFRESH_REMINDER', route: 'operator DM', title: due.line }, deps.st ? { st, log: deps.log ?? undefined } : {});
+    st.refreshReminderFor = due.fetchedAt;
+    (deps.save ?? save)();
+    return { ...due, muted: true };
+  }
   const ids = await (deps.send ?? sendTelemetry)(due.line);
   const recipients = deps.hasRecipients ?? (() => hasRecipients(false));
   if (ids.length) console.log(`[refresh-reminder] sent to ${ids.length} recipient(s): ${due.line}`);

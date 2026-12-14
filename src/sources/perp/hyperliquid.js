@@ -34,6 +34,7 @@ import { getState, save } from '../../core/store.js';
 import { classifySymbol } from '../../core/taxonomy.js';
 import { noteUnclassified, noteExcluded } from '../../core/unclassified.js';
 import { fundingDecision, noteFunding } from '../cex/funding.js';
+import { noticesOn, noteMuted } from '../../core/muted.js';
 
 export const HL_INFO = 'https://api.hyperliquid.xyz/info';
 export const RULES = {
@@ -269,6 +270,10 @@ export async function pollHyperliquid() {
     const c = { ...r, ...ch, thresh: t.thresh, n: t.n, reason: dec.reason };
     if (!t.mature) {
       wouldHave++;
+      // OI notices muted (config.oiNotices, OI_NOTICES=1): the digest line is a message too, so a
+      // maturing move is logged to bot.log and state.oiLog instead of entering the digest pool.
+      // The hourly sample history above (hlOiHist) keeps accruing either way.
+      if (!noticesOn('oi')) { noteMuted('oi', { source: 'PERPDEX', type: 'OI', route: 'digest (maturing)', title: `Hyperliquid ${r.name} open interest ${sgn(ch.oiPct)}% in 1h (${usd(ch.toOiUsd)}) — ${t.n}/${RULES.oiMatureSamples} hourly samples` }, { st }); continue; }
       (st.digestPool ??= []).push({ ts: now, kind: 'OI', title: `Hyperliquid ${r.name} open interest ${sgn(ch.oiPct)}% in 1h (${usd(ch.toOiUsd)}) — not pushed: ${t.n}/${RULES.oiMatureSamples} hourly samples of its own` });
       while (st.digestPool.length > 100) st.digestPool.shift();
       continue;

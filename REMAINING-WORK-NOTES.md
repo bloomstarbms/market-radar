@@ -5936,3 +5936,36 @@ Operator decisions after the Route B refresh:
   of Myfxbook's y/y forecasts are dropped for that release too, since they have no cross-check.
   Report-only T-60m captures are scheduled for the 10 Dec CPI and the 15 Dec PPI; the build proposal
   follows with the real titles.
+
+## 2026-12-14 — OI AND UNLOCK NOTICES MUTED BY DEFAULT (2026-12-14)
+
+Operator: mute open interest, funding (already muted since v0.37.23, unchanged) and unlock
+schedules, to the public channel and the operator DM. Only the messages stop.
+- OI_NOTICES=1 / UNLOCK_NOTICES=1 re-enable them (default off), beside FUNDING_NOTICES and
+  SUSPENSION_NOTICES.
+- One gate in dispatcher.js (MUTE_CLASS: FUNDING→funding, OI→oi, CASCADE→oi, UNLOCK→unlock), after
+  admit and before the escalation edit and the send. When muted:
+  - the executability check still runs;
+  - outcomes rows are still written (suppressed muted:config);
+  - the cooldown is marked;
+  - OI and UNLOCK are logged to bot.log and to state.oiLog / state.unlockLog (src/core/muted.js).
+- What the mute covers:
+  - OI: Hyperliquid OI pushes. Maturing moves are kept out of the digest and go to state.oiLog;
+    the hourly sample history keeps accruing. CASCADE is included: its message is headlined by an
+    OI collapse ("deleveraging: OI −x%").
+  - UNLOCK, every source: verified and sourced reminders (T-7/T-3/T-1/T-0/T+3), CoinMarketCal
+    unlock events, and exchange "token unlock" notices.
+  - The cadence/cliff/source-recheck DMs (cadence-watch.js unlockDM). Muted, a DM returns one muted
+    id, so the watch's "notified" stamp advances as on a send and nothing replays when the flag is
+    turned on.
+  - The index-refresh reminder DM (v0.37.26), stamped handled per index.
+- Still running: the cadence, cliff and source-recheck watches, verdict stamping, the re-ingest and
+  the pressure floor. The heartbeat keeps the coverage, sourced-firing, cadence and correction lines.
+- The heartbeat's two lines "Deposit/withdrawal notices: ..." and "Funding-rate notices: ..." are
+  replaced by one: "Muted: funding N · OI N · unlocks N · deposit/withdrawal N (seen 24h each)". A
+  class whose flag is on moves to a "· sending: ..." tail.
+- Dependency found: the heartbeat's "🚨 ZERO FACTS with a live funnel" alarm counts SENT fact rows.
+  Over 1–14 Dec, OI (57) and unlocks (~49) were about half the facts sent. A day with no listings
+  can now raise it falsely. Not changed; the operator is asked.
+- Context: the unlock index (2026-11-21T09:02) went STALE 2026-12-13T09:02Z; the refresh was not
+  run. The 3 Dec reminder was logged sent ([refresh-reminder] sent to 1 recipient(s), bot.log.11.gz).

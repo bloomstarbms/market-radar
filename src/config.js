@@ -13,7 +13,7 @@ if (existsSync(envPath)) {
   }
 }
 
-export const VERSION = '0.37.26';
+export const VERSION = '0.37.27';
 
 // A COPY OF THE TREE MUST NOT SEND. Twice (2026-09-15, 2026-09-17) a boot check on a
 // tree copy carried .env and pushed "cliff today" reminders that the live bot then
@@ -69,6 +69,17 @@ export const config = {
   // outcomes and counted on the heartbeat; no message is sent anywhere. FUNDING_NOTICES=1
   // sends them again (the gate is in dispatcher.js, the one door every funding path uses).
   fundingNotices: ['1', 'true', 'yes'].includes((process.env.FUNDING_NOTICES || '').toLowerCase()),
+  // OPEN-INTEREST NOTICES ARE MUTED BY DEFAULT (operator, 2026-12-14): Hyperliquid OI moves (pushed
+  // and digest-bound) and the Binance deleveraging (CASCADE, OI collapse) message are still
+  // detected, logged to bot.log and state.oiLog, measured in outcomes and counted on the heartbeat;
+  // no message is sent anywhere. OI_NOTICES=1 sends them again (gate: dispatcher.js MUTE_CLASS).
+  oiNotices: ['1', 'true', 'yes'].includes((process.env.OI_NOTICES || '').toLowerCase()),
+  // UNLOCK NOTICES ARE MUTED BY DEFAULT (operator, 2026-12-14): every UNLOCK message (verified and
+  // sourced reminders, CoinMarketCal and exchange unlock notices), the cadence/cliff watch DMs and the
+  // index-refresh reminder DM. The watches, verdict stamping, re-ingest and the floor keep running
+  // and the heartbeat keeps the unlock health lines; each withheld message goes to bot.log and
+  // state.unlockLog. UNLOCK_NOTICES=1 sends them again.
+  unlockNotices: ['1', 'true', 'yes'].includes((process.env.UNLOCK_NOTICES || '').toLowerCase()),
   etherscanKey: process.env.ETHERSCAN_API_KEY || '',
   heliusKey: process.env.HELIUS_API_KEY || '',
   arkhamKey: process.env.ARKHAM_API_KEY || '',

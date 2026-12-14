@@ -19,6 +19,21 @@ import { ROOT, config } from '../../config.js';
 import { spanCovered } from '../../core/pagination.js';
 import { broadcast } from '../../core/telegram.js';
 import { formatAlert } from '../../core/dispatcher.js';
+import { noticesOn, noteMuted } from '../../core/muted.js';
+
+// UNLOCK NOTICES MUTED (operator, 2026-12-14; config.unlockNotices, UNLOCK_NOTICES=1). Every DM this
+// file sends (watch verdicts, auto-demotions, sourced revisions and retractions, cliff verdicts) goes
+// through here. Muted, the message is logged to bot.log and state.unlockLog and NOT sent, and the
+// call reports it handled (one muted id) so the caller's "notified" stamp advances exactly as on a
+// send: the watch state is current, and turning the flag on does not replay weeks of old verdicts.
+// The watches themselves, the demotions they write and the verdicts they stamp are unchanged.
+export async function unlockDM(alert, deps = {}) {
+  if (!(deps.enabled ?? noticesOn('unlock'))) {
+    noteMuted('unlock', { source: alert.source, type: alert.type, title: alert.title, route: 'operator DM' }, deps.st ? { st: deps.st, log: deps.log, now: deps.now } : {});
+    return [{ muted: true }];
+  }
+  return (deps.send ?? broadcast)(formatAlert(alert), { toChannel: false });
+}
 
 const STATE_FILE = join(ROOT, 'data', 'cadence-watch.json');
 const CHECK_EVERY = 6 * 3600e3;
@@ -272,14 +287,14 @@ export async function pollCadence(loadTokens) {
     }
     const dem = st.demotions[t.sym];
     if (dem?.type === 'review-expired' && !dem.notified && activeDemotions([t], st)[t.sym]) {
-      const ids = await broadcast(formatAlert({
+      const ids = await unlockDM({
         source: 'SYS', type: 'CADENCE', severity: 'MEDIUM',
         title: `${t.sym} unlock row auto-demoted — review date passed`,
         lines: [
           `Coverage change, not a market event: this schedule is not contract-enforced and has no observable emission cadence, so its verification carried a review deadline (${t.reviewBy}). The deadline passed without re-promotion.`,
           `Operator: re-verify the schedule and re-promote with fresh evidence, or let it stand estimated.`,
         ],
-      }), { toChannel: false });
+      });
       if (ids.length) { dem.notified = true; dirty = true; }
     }
     if (!t.cadence) continue;
@@ -310,9 +325,9 @@ export async function pollCadence(loadTokens) {
         const verdictLine = dec.windowTotal !== undefined && !Array.isArray(t.cadence.wallets)
           ? `Watch verdict, not a market event: ${dec.amount.toLocaleString()} ${t.sym} paid out in the ${dec.window} window (${Math.round(dec.ratio * 100)}% of the spec mean; largest day ${dec.peakDay}: ${dec.peakAmount.toLocaleString()})${strength}.`
           : `Watch verdict, not a market event: ${dec.amount.toLocaleString()} ${t.sym} emitted on ${dec.date} (${Math.round(dec.ratio * 100)}% of the spec mean)${strength}.`;
-        await broadcast(formatAlert({ source: 'SYS', type: 'CADENCE', severity: 'LOW',
+        await unlockDM({ source: 'SYS', type: 'CADENCE', severity: 'LOW',
           title: `${t.sym} cadence window ${mKey} CONFIRMED · ratio ${dec.ratio}`,
-          lines: [verdictLine] }), { toChannel: false }).catch(() => []);
+          lines: [verdictLine] }).catch(() => []);
       }
       dirty = true;
     }
@@ -327,7 +342,7 @@ export async function pollCadence(loadTokens) {
         console.error(`[OPERATOR] ${t.sym} ${mKey} ${cur.action} re-derived after a history reset — NOT re-sent (see historyResetAt on the heartbeat).`);
         continue;
       }
-      const ids = await broadcast(formatAlert({
+      const ids = await unlockDM({
         source: 'SYS', type: 'CADENCE', severity: 'MEDIUM',
         title: `${t.sym} unlock row auto-demoted — ${cur.action === 'PARTIAL' ? 'family emission no longer matches the claim' : 'cadence window passed empty'}`,
         lines: [
@@ -335,7 +350,7 @@ export async function pollCadence(loadTokens) {
           `Behavioural verification is a habit, not a commitment — the row no longer alerts as verified.`,
           `Operator: rerun node detect-cadence.js ${t.sym}; re-promote only on fresh evidence.`,
         ],
-      }), { toChannel: false });
+      });
       if (ids.length) { st.months[t.sym][mKey].notified = true; dirty = true; }
     }
     } // monthsToCheck
@@ -533,11 +548,11 @@ export async function pollSourceRecheck(loadTokens) {
     if (d.action === 'REFRESH') st.rows[t.sym] = { ...cur, fetchedAt: d.fetchedAt, demoted: undefined };
     else if (d.action === 'REVISE') {
       st.rows[t.sym] = { ...cur, fetchedAt: d.fetchedAt, events: d.events, revision: { at: d.fetchedAt, note: d.reason }, demoted: undefined };
-      await broadcast(formatAlert({ source: 'SYS', type: 'CADENCE', severity: 'LOW', title: `${t.sym} sourced schedule revised by ${t.source}`, lines: [`Coverage note, not a market event: ${d.reason}. The row keeps pushing on the revised dates and says so.`] }), { toChannel: false }).catch(() => []);
+      await unlockDM({ source: 'SYS', type: 'CADENCE', severity: 'LOW', title: `${t.sym} sourced schedule revised by ${t.source}`, lines: [`Coverage note, not a market event: ${d.reason}. The row keeps pushing on the revised dates and says so.`] }).catch(() => []);
     } else if (d.action === 'DEMOTE') {
       if (!cur.demoted) {
         st.rows[t.sym] = { ...cur, demoted: { at: index.fetchedAt, reason: d.reason } };
-        await broadcast(formatAlert({ source: 'SYS', type: 'CADENCE', severity: 'MEDIUM', title: `${t.sym} sourced row demoted — source retracted`, lines: [`Coverage change, not a market event: ${d.reason}. The row is silent until the source lists it again or it is re-ingested.`] }), { toChannel: false }).catch(() => []);
+        await unlockDM({ source: 'SYS', type: 'CADENCE', severity: 'MEDIUM', title: `${t.sym} sourced row demoted — source retracted`, lines: [`Coverage change, not a market event: ${d.reason}. The row is silent until the source lists it again or it is re-ingested.`] }).catch(() => []);
       }
     }
   }
@@ -604,9 +619,9 @@ export async function pollCliffWatch(loadTokens) {
       st.cliffs[`${t.sym}:${c.date}`] = { ...dec, at: now.toISOString().slice(0, 16) };
       dirty = true;
       if (dec.action === 'CONFIRM') {
-        await broadcast(formatAlert({ source: 'SYS', type: 'CADENCE', severity: 'LOW',
+        await unlockDM({ source: 'SYS', type: 'CADENCE', severity: 'LOW',
           title: `${t.sym} cliff ${c.date} CONFIRMED · ${dec.ratio}x baseline · ${dec.recipients} claimants`,
-          lines: [`Watch verdict, not a market event: ${dec.inWindow.toLocaleString()} ${t.sym} claimed in the ${t.clusterSpec.windowDays}-day window.`] }), { toChannel: false }).catch(() => []);
+          lines: [`Watch verdict, not a market event: ${dec.inWindow.toLocaleString()} ${t.sym} claimed in the ${t.clusterSpec.windowDays}-day window.`] }).catch(() => []);
       }
       if (dec.action === 'DEMOTE') {
         st.demotions[t.sym] = { at: now.toISOString().slice(0, 16), type: 'cliff-cluster-absent', cliff: c.date, ratio: dec.ratio, recipients: dec.recipients };
@@ -614,10 +629,10 @@ export async function pollCliffWatch(loadTokens) {
           console.error(`[OPERATOR] ${t.sym} cliff ${c.date} DEMOTE re-derived after a history reset — NOT re-sent.`);
           continue;
         }
-        await broadcast(formatAlert({ source: 'SYS', type: 'CADENCE', severity: 'MEDIUM',
+        await unlockDM({ source: 'SYS', type: 'CADENCE', severity: 'MEDIUM',
           title: `${t.sym} contract-cliff row demoted — no claim cluster after ${c.date}`,
           lines: [`Coverage change, not a market event: the vesting contract showed ${dec.recipients} claimants and ${dec.ratio}x baseline in the ${t.clusterSpec.windowDays}-day window after the scheduled cliff (needs >=${t.clusterSpec.minRatio}x and >=${t.clusterSpec.minRecipients}).`,
-            'Possible causes, all worth knowing: the contract was upgraded, the index date is wrong, or beneficiaries stopped claiming. Re-run detect-cliff-cluster.js before re-promoting.'] }), { toChannel: false }).catch(() => []);
+            'Possible causes, all worth knowing: the contract was upgraded, the index date is wrong, or beneficiaries stopped claiming. Re-run detect-cliff-cluster.js before re-promoting.'] }).catch(() => []);
       }
     }
   }

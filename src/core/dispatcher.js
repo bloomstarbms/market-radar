@@ -34,6 +34,7 @@ import { admit, openThread, escalateThread, getThread, budgetStatus, multipliers
 const multOf = (a) => Number((multipliers()[a.type] ?? 1).toFixed(3));
 import { allowPriceDetector } from './taxonomy.js';
 import { checkExecutable } from './executability.js';
+import { noticesOn, noteMuted } from './muted.js';
 import { universeVerdict, recordVerdict } from './universe.js';
 
 const TAG = {
@@ -222,6 +223,9 @@ export function formatAlert(a, meta = {}, audience = 'public') {
 }
 
 const GATED_TYPES = new Set(['PUMP', 'DUMP', 'VOLUME', 'FUNDING', 'MULTIEX', 'CASCADE']);
+// Alert type -> muted notice class (src/core/muted.js). A type listed here sends only while its
+// class's flag is on: FUNDING_NOTICES, OI_NOTICES, UNLOCK_NOTICES.
+export const MUTE_CLASS = Object.freeze({ FUNDING: 'funding', OI: 'oi', CASCADE: 'oi', UNLOCK: 'unlock' });
 
 // Rug blocks are recorded from index.js (the screen runs there); same dedupe window.
 export function recordSuppressedRug(alert, status) {
@@ -336,7 +340,12 @@ async function dispatchInner(alert) {
   // stops: the depth check still runs and seeds the universe verdict as a sent notice's does, the
   // outcomes row is still written (suppressed 'muted:config', so pushed-vs-suppressed precision
   // stays measurable), and the cooldown is marked so the detector's rhythm is unchanged.
-  if (alert.type === 'FUNDING' && !config.fundingNotices) {
+  // GENERALISED (operator, 2026-12-14): the same gate now withholds OI (Hyperliquid OI moves and the
+  // CASCADE deleveraging message, headlined by an OI collapse) and UNLOCK (every source: verified and
+  // sourced reminders, CoinMarketCal, exchange unlock notices). Funding logs at its sources
+  // (noteFunding); OI and UNLOCK are logged here, once per message (after cooldown and dedup).
+  const muteClass = MUTE_CLASS[alert.type];
+  if (muteClass && !noticesOn(muteClass)) {
     if (alert.track?.exchange && alert.track?.symbol) {
       const gate = await checkExecutable(alert.track.exchange, alert.track.symbol).catch(() => null);
       if (gate) {
@@ -346,7 +355,8 @@ async function dispatchInner(alert) {
     }
     recordSuppressed({ ...alert, kind: verdict.kind ?? 'FACT' }, 'muted:config', verdict.score ?? null);
     markAlerted(key);
-    console.log(`  [funding] notice muted (config.fundingNotices off) · ${alert.source}:${alert.type} · ${String(alert.title).slice(0, 80)}`);
+    if (muteClass === 'funding') console.log(`  [funding] notice muted (config.fundingNotices off) · ${alert.source}:${alert.type} · ${String(alert.title).slice(0, 80)}`);
+    else noteMuted(muteClass, { source: alert.source, type: alert.type, title: alert.title });
     return false;
   }
 
