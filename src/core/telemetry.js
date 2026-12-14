@@ -27,7 +27,7 @@ import { forecastStatus } from '../sources/calendar/forecasts.js';
 import { tmpSweepStatus } from './tmp-sweep.js';
 import { flowsStatus } from '../sources/etf/flows.js';
 import { cadenceStatus } from '../sources/calendar/cadence-watch.js';
-import { unlockCoverage, sourcedFiring, refreshReminderDue } from '../sources/calendar/unlocks.js';
+import { unlockCoverage, sourcedFiring, refreshReminderDue, staleIndex } from '../sources/calendar/unlocks.js';
 import { mutedStatus, noticesOn, noteMuted } from './muted.js';
 import { perpListStatus } from '../sources/cex/perp-watch.js';
 import { verdictCorrections } from '../sources/calendar/cadence-watch.js';
@@ -238,6 +238,7 @@ export function buildHeartbeat(now = Date.now(), deps = {}) {
     .map(([k, v]) => `${v} ${k}`).join(' · ') || 'none';
   const bugs = deps.bugs ?? dispatchBugCount();
   const aliveH = ((now - (deps.startedAt ?? now)) / 3600e3).toFixed(1);
+  const muted = deps.muted ?? mutedStatus(getState(), now);
   return {
     title: `alive ${aliveH}h · row-coverage uptime ${Math.min(100, Math.round((hoursCovered / 24) * 100))}% (24h)`,
     lines: [
@@ -248,8 +249,13 @@ export function buildHeartbeat(now = Date.now(), deps = {}) {
         // Facts do not depend on expectancy, so they should never ALL stop. Zero facts
         // is a detector problem, not a quiet market — same instrument treatment as a
         // stale collector.
-        return `Messages: ${m.facts} facts · ${m.calls} calls this run (${factRows} fact rows 24h)`
-          + (factRows === 0 && rows.length > 20 ? ' · 🚨 ZERO FACTS with a live funnel — detector problem' : '')
+        // MUTED DETECTIONS COUNT (operator, 2026-12-14). With funding, OI, unlocks and
+        // deposit/withdrawal muted, about half the facts are detected but not sent; a muted
+        // detection proves its detector is alive exactly as a sent one does. The alarm fires
+        // only when NOTHING was detected (sent + muted = 0) while the funnel is live.
+        const mutedN = Object.values(muted.counts ?? {}).reduce((a, b) => a + b, 0);
+        return `Messages: ${m.facts} facts · ${m.calls} calls this run (${factRows} fact rows sent 24h · ${mutedN} muted detections 24h)`
+          + (factRows + mutedN === 0 && rows.length > 20 ? ' · 🚨 ZERO FACTS with a live funnel (nothing detected, sent or muted) — detector problem' : '')
           + (m.calls === 0 ? ' · no module has earned a call (expected)' : '');
       })(),
       `Suppressed: ${supLine}`,
@@ -280,7 +286,7 @@ export function buildHeartbeat(now = Date.now(), deps = {}) {
       // Muted by default — deposit/withdrawal (2026-11-03), funding (2026-11-17), OI and unlocks
       // (2026-12-14). The messages are not sent, so these counts are the only place the detectors'
       // pulse is visible. One line for the four (src/core/muted.js).
-      (deps.muted ?? mutedStatus(getState(), now)).line,
+      muted.line,
       // One line per watched futures list: size, age, what it found, what it refused.
       ...(deps.perpLists ?? perpListStatus(getState(), now)).lines,
       // Behavioural rows carry their falsifier; this line is the falsifier's own
@@ -341,6 +347,35 @@ export async function refreshReminder(now = Date.now(), deps = {}) {
   st.refreshReminderFor = due.fetchedAt;
   (deps.save ?? save)();
   return due;
+}
+
+// UNLOCKS RESUMED ON A STALE INDEX (operator, 2026-12-14). The refresh is paused while unlock
+// notices are muted, so the day UNLOCK_NOTICES goes back on the index may be stale. On the first
+// poll that sees the flag on after it was off (state.unlockNoticesSeen, persisted), if the index is
+// stale, the bot logs and DMs ONE line saying so. Nothing is sent from stale rows: rowSilence
+// already returns 'stale' for them. Delivery-gated: not delivered → the next poll tries again.
+// A bot that has never seen the flag off (unlockNoticesSeen unset) is not resuming: no line.
+export async function unlockResumeCheck(now = Date.now(), deps = {}) {
+  const st = deps.st ?? getState();
+  const on = deps.enabled ?? noticesOn('unlock');
+  const was = st.unlockNoticesSeen;
+  if (!on || was !== 'off') {
+    if (was !== (on ? 'on' : 'off')) { st.unlockNoticesSeen = on ? 'on' : 'off'; (deps.save ?? save)(); }
+    return null;
+  }
+  const stale = staleIndex(now, deps.tokens ?? null);
+  if (stale) {
+    const line = `⚠️ Unlock notices are on with a stale unlock index (fetched ${stale.fetchedAt}Z, ${stale.ageDays}d old): refresh the unlock index before unlock messages resume. Sourced rows stay silent until it is refreshed.`;
+    const log = deps.log ?? ((s) => console.log(s));
+    log(`[unlocks] resumed on a stale index · ${line}`);
+    const ids = await (deps.send ?? sendTelemetry)(line);
+    const recipients = deps.hasRecipients ?? (() => hasRecipients(false));
+    if (!ids.length && recipients()) { console.error('[unlocks] stale-index notice not delivered; retried next poll'); return { line, delivered: false }; }
+    st.unlockNoticesSeen = 'on'; (deps.save ?? save)();
+    return { line, delivered: true };
+  }
+  st.unlockNoticesSeen = 'on'; (deps.save ?? save)();
+  return null;
 }
 
 // Fires on schedule EVEN WHEN EVERY NUMBER IS ZERO — a heartbeat that only appears

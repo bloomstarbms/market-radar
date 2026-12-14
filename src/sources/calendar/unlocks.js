@@ -8,6 +8,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { config, ROOT } from '../../config.js';
+import { noticesOn } from '../../core/muted.js';
 import { dispatch, renderMessage } from '../../core/dispatcher.js';
 import { loadWatchState, activeDemotions, observedAround, retrospectiveLine, loadRecheckState, effectiveSourced } from './cadence-watch.js';
 import { sourceIsStale, SOURCE_STALE_DAYS, pressureStage, falsifierLine, MIN_FALSIFIER_MARGIN, sourceFreshness, sourceCoverage, SOURCE_STALE_DAYS as STALE_D, UNVERIFIABLE_MECHANISMS, SOURCE_REMIND_DAYS } from '../../core/unlock-promote.js';
@@ -98,6 +99,18 @@ export const firstFive = (xs) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? ` 
 // Keyed by that stamp so it is sent once per index. The silent moment is the ladder's own:
 // STALE when the whole-day age exceeds SOURCE_STALE_DAYS, i.e. at fetchedAt + (STALE + 1) days.
 // The stamps are written in UTC without a zone, so they are read as UTC here.
+// The index is STALE (the ladder's rule: whole-day age over SOURCE_STALE_DAYS) on its oldest live
+// sourced row → { fetchedAt, ageDays }; else null. Read as UTC, like refreshReminderDue.
+export function staleIndex(now = Date.now(), tokens = null) {
+  if (!tokens) { try { tokens = JSON.parse(readFileSync(join(ROOT, 'unlocks.json'), 'utf8')).tokens; } catch { tokens = []; } }
+  const utc = (s) => Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(String(s)) ? s : `${s}Z`);
+  const oldest = (tokens || []).filter((t) => t?.provenance === 'sourced' && !t.retired && Number.isFinite(utc(t.sourceFetchedAt)))
+    .sort((a, b) => utc(a.sourceFetchedAt) - utc(b.sourceFetchedAt))[0];
+  if (!oldest) return null;
+  const ageDays = Math.floor((now - utc(oldest.sourceFetchedAt)) / 86400e3);
+  return ageDays > STALE_D ? { fetchedAt: oldest.sourceFetchedAt, ageDays } : null;
+}
+
 export function refreshReminderDue(now = Date.now(), tokens = null) {
   if (!tokens) { try { tokens = JSON.parse(readFileSync(join(ROOT, 'unlocks.json'), 'utf8')).tokens; } catch { tokens = []; } }
   const utc = (s) => Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(String(s)) ? s : `${s}Z`);
@@ -112,7 +125,13 @@ export function refreshReminderDue(now = Date.now(), tokens = null) {
     line: `🔔 Unlock index refresh due: index fetched ${oldest.sourceFetchedAt}Z is ${ageDays}d old; ${silent ? `sourced rows have been SILENT since ${silentAt}Z` : `sourced rows go silent from ${silentAt}Z`}. Run the browser-pane refresh (NEXT-SESSION.md, Route B).` };
 }
 
-export function sourcedFiring(now = Date.now(), tokens = null) {
+// REFRESH PAUSED WHILE UNLOCKS ARE MUTED (operator, 2026-12-14). With UNLOCK_NOTICES off nothing is
+// sent from the index, so the refresh chore is paused and its alarms stand down: the age arm reads
+// "Unlock index: Nd old (refresh paused while unlocks muted)" with no 🚨/⚠️, the coverage arm loses
+// its 🚨 the same way, and rows silent only because the index is stale count as silent by design,
+// not as a 🚨 MUTE fault. Other faults (no future event, retracted, unparseable stamp) still raise.
+// When the flag comes back on with a stale index, unlockResumeCheck (telemetry.js) says so once.
+export function sourcedFiring(now = Date.now(), tokens = null, { paused = !noticesOn('unlock') } = {}) {
   if (!tokens) { try { tokens = JSON.parse(readFileSync(join(ROOT, 'unlocks.json'), 'utf8')).tokens; } catch { tokens = []; } }
   const rc = loadRecheckState();
   const sourced = (tokens || []).filter((t) => !t.retired && t.provenance === 'sourced').map((t) => effectiveSourced(t, rc));
@@ -133,18 +152,21 @@ export function sourcedFiring(now = Date.now(), tokens = null) {
   // Rows silenced ON PURPOSE (stage/pressure/mechanism) are not a fault; rows mute
   // because their events ran out or their source went stale are. Split, so the alarm
   // only fires on the second kind.
-  const faultMute = mute.filter((m) => /stale|no future event|retracted/.test(m));
+  const faultMute = mute.filter((m) => (paused ? /no future event|retracted/ : /stale|no future event|retracted/).test(m));
   // Freshness ladder, reported on the WORST row (they refresh together, but a partial
   // refresh must surface as the oldest row, not the newest).
   const worst = sourced.map((t) => sourceFreshness(t, now)).sort((a, b) => (b.ageDays ?? 1e9) - (a.ageDays ?? 1e9))[0]
     ?? { level: 'FRESH', ageDays: 0, daysLeft: STALE_D };
   const fresh = { ...worst,
-    line: worst.level === 'FRESH' ? `index age ${worst.ageDays}d`
+    line: paused && worst.level !== 'UNPARSEABLE' ? `Unlock index: ${worst.ageDays}d old (refresh paused while unlocks muted)`
+      : worst.level === 'FRESH' ? `index age ${worst.ageDays}d`
       : worst.level === 'STALE' ? `🚨 index ${worst.ageDays}d old — sourced rows are SILENT; browser-pane refresh required (see NEXT-SESSION.md)`
       : worst.level === 'UNPARSEABLE' ? '🚨 a sourced row has an unparseable sourceFetchedAt'
       : `${worst.level === 'URGENT' ? '🚨' : '⚠️'} index ${worst.ageDays}d old · ${worst.daysLeft}d until every sourced row goes silent — browser-pane refresh required (see NEXT-SESSION.md)` };
   // Two arms, one line: age (how old the file is) and coverage (how far ahead it looks).
-  const coverage = sourceCoverage(sourced, now);
+  const cov0 = sourceCoverage(sourced, now);
+  const coverage = paused && cov0.level !== 'OK' && cov0.horizonDays != null
+    ? { ...cov0, line: `coverage horizon ${cov0.horizonDays}d (refresh paused while unlocks muted)` } : cov0;
   return { sourced: sourced.length, withFuture: withFuture.length, firing7d: firing.length, firing,
     mute, faultMute,
     freshness: fresh, coverage,

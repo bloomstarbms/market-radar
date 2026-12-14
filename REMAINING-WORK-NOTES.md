@@ -5969,3 +5969,23 @@ schedules, to the public channel and the operator DM. Only the messages stop.
   can now raise it falsely. Not changed; the operator is asked.
 - Context: the unlock index (2026-11-21T09:02) went STALE 2026-12-13T09:02Z; the refresh was not
   run. The 3 Dec reminder was logged sent ([refresh-reminder] sent to 1 recipient(s), bot.log.11.gz).
+
+## 2026-12-14 — ZERO FACTS COUNTS MUTED DETECTIONS; UNLOCK INDEX REFRESH PAUSED WHILE MUTED (2026-12-14)
+
+Operator decisions after v0.37.27:
+1. ZERO FACTS: muted detections are proof the detectors are alive. The heartbeat's Messages line reads
+   "(S fact rows sent 24h · M muted detections 24h)", where M is the sum of the four muted logs
+   (funding, OI, unlock, deposit/withdrawal). Muted OI/funding outcome rows are not counted again.
+   🚨 fires only when S + M = 0 on a live funnel (more than 20 rows).
+2. The unlock index refresh is PAUSED while UNLOCK_NOTICES is off. NEXT-SESSION.md's refresh chore is
+   not run until unlocks are switched back on. In the heartbeat's Sourced firing line:
+   - the age arm reads "Unlock index: Nd old (refresh paused while unlocks muted)" with no 🚨/⚠️;
+   - the coverage arm loses its 🚨 the same way;
+   - rows silent only because the index is stale count as silent by design, not as a 🚨 MUTE fault;
+   - other faults (no future event, retracted, unparseable stamp) still raise.
+   When UNLOCK_NOTICES comes back on and the index is stale, unlockResumeCheck logs one line and DMs
+   it once ("... refresh the unlock index before unlock messages resume ..."). The trigger is the
+   first poll that sees the flag on after state.unlockNoticesSeen was 'off'. Delivery-gated. Nothing
+   is sent from stale rows: rowSilence already returns 'stale'.
+   - To resume: refresh the index (Route B), then set UNLOCK_NOTICES=1 and restart. If the order is
+     reversed, the bot says so and stays silent on sourced rows until the refresh is done.

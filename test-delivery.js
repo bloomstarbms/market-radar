@@ -1076,7 +1076,9 @@ console.log('49. FALSIFIER STRENGTH is derived on EVERY verified row (chance rat
 
 console.log('51. a sourced row that CANNOT fire is counted as coverage — the heartbeat now says so');
 {
-  const { sourcedFiring } = await import('./src/sources/calendar/unlocks.js');
+  // 2026-12-14: these fixtures assert the UNMUTED ladder (UNLOCK_NOTICES=1); the paused form is fixture 111.
+  const { sourcedFiring: SF0 } = await import('./src/sources/calendar/unlocks.js');
+  const sourcedFiring = (n, t) => SF0(n, t, n === undefined ? undefined : { paused: false });
   const now = Date.UTC(2026, 8, 7, 12);
   const D = 86400e3, sec = (ms) => Math.floor(ms / 1000);
   const base = { provenance: 'sourced', source: 'defillama', chain: 'ethereum', maxSupply: 1e9,
@@ -1148,7 +1150,9 @@ console.log('51. a sourced row that CANNOT fire is counted as coverage — the h
 console.log('52. staleness LADDER — the 21-day cliff warns before it bites');
 {
   const { sourceFreshness, sourceIsStale, SOURCE_WARN_DAYS, SOURCE_URGENT_DAYS, SOURCE_STALE_DAYS } = await import('./src/core/unlock-promote.js');
-  const { sourcedFiring } = await import('./src/sources/calendar/unlocks.js');
+  // 2026-12-14: these fixtures assert the UNMUTED ladder (UNLOCK_NOTICES=1); the paused form is fixture 111.
+  const { sourcedFiring: SF0 } = await import('./src/sources/calendar/unlocks.js');
+  const sourcedFiring = (n, t) => SF0(n, t, n === undefined ? undefined : { paused: false });
   const now = Date.UTC(2026, 8, 27, 12), D = 86400e3;
   const at = (days) => ({ sourceFetchedAt: new Date(now - days * D).toISOString().slice(0, 16) });
   check('ladder boundaries are 14 / 18 / 21, in that order, all below the cliff', SOURCE_WARN_DAYS === 14 && SOURCE_URGENT_DAYS === 18 && SOURCE_STALE_DAYS === 21 && SOURCE_WARN_DAYS < SOURCE_URGENT_DAYS && SOURCE_URGENT_DAYS < SOURCE_STALE_DAYS);
@@ -1169,7 +1173,7 @@ console.log('52. staleness LADDER — the 21-day cliff warns before it bites');
   // Partial refresh: the OLDEST row sets the level, not the newest.
   const mixed = [...mk(2), ...mk(19)];
   check('a partial refresh reports the OLDEST row (a fresh row must not mask a stale one)', /🚨 index 19d old/.test(sourcedFiring(now, mixed).line));
-  check('LIVE: the index is inside the ladder and the heartbeat says its age', /index (age )?\d+d/.test(sourcedFiring().line));
+  check('LIVE: the index is inside the ladder and the heartbeat says its age (paused form while unlock notices are muted)', (config.unlockNotices ? /index (age )?\d+d/ : /Unlock index: \d+d old \(refresh paused while unlocks muted\)/).test(sourcedFiring().line), sourcedFiring().line);
 }
 
 console.log('53. CROSS-SOURCE AGREEMENT — a second index changes the MESSAGE, never the provenance');
@@ -5247,9 +5251,74 @@ console.log('110. unlock notices muted by default (every UNLOCK message, the wat
   check('the background keeps running: pollUnlocks, pollCadence, pollSourceRecheck and pollCliffWatch are all still polled',
     ['pollUnlocks()', 'pollCadence()', 'pollSourceRecheck()', 'pollCliffWatch()'].every((p) => idx.includes(p)));
   check('the heartbeat keeps the unlock health lines (coverage, sourced firing, cadence, verdict corrections) beside the Muted line',
-    /\(deps\.coverage \?\? unlockCoverage\(\)\)\.line/.test(tel) && /\(deps\.sourcedFiring \?\? sourcedFiring\(\)\)\.line/.test(tel) && /\(deps\.cadence \?\? cadenceStatus\(\)\)\.line/.test(tel) && /\(deps\.muted \?\? mutedStatus\(getState\(\), now\)\)\.line/.test(tel));
+    /\(deps\.coverage \?\? unlockCoverage\(\)\)\.line/.test(tel) && /\(deps\.sourcedFiring \?\? sourcedFiring\(\)\)\.line/.test(tel) && /\(deps\.cadence \?\? cadenceStatus\(\)\)\.line/.test(tel) && /const muted = deps\.muted \?\? mutedStatus\(getState\(\), now\);/.test(tel) && /\n\s*muted\.line,/.test(tel));
   const hb = M.mutedStatus({ unlockLog: [{ ts: Date.now() - 60e3 }, { ts: Date.now() - 120e3 }] }, Date.now(), { funding: false, oi: false, unlock: false, suspension: false });
   check('heartbeat: the unlock count rises', hb.counts.unlock === 2 && / · unlocks 2 · /.test(hb.line), hb.line);
+}
+
+console.log('111. ZERO FACTS counts muted detections; the unlock index refresh is paused while unlocks are muted, and resuming on a stale index says so once');
+{
+  const T = await import('./src/core/telemetry.js');
+  const U = await import('./src/sources/calendar/unlocks.js');
+  const now = Date.UTC(2026, 11, 14, 12), D = 86400e3;
+  // ---- 1. ZERO FACTS
+  const funnel = Array.from({ length: 25 }, (_, i) => ({ ts: now - i * 60e3, kind: 'CALL', type: 'PUMP', suppressed: 'tier:C' }));
+  const msgLine = (muted, rows = funnel) => T.buildHeartbeat(now, { rows, drops: { byReason: {} }, bugs: 0, startedAt: now, digest: ZERO_DIGEST, counts: { facts: 0, calls: 0 }, muted }).lines.find((l) => l.startsWith('Messages: '));
+  const onlyMuted = msgLine({ counts: { funding: 1, oi: 3, unlock: 2, suspension: 0 }, line: 'M' });
+  check('a day with ONLY muted facts (nothing sent, 6 muted detections, live funnel) does NOT alarm, and the line says what was detected',
+    !/ZERO FACTS/.test(onlyMuted) && /\(0 fact rows sent 24h · 6 muted detections 24h\)/.test(onlyMuted), onlyMuted);
+  const nothing = msgLine({ counts: { funding: 0, oi: 0, unlock: 0, suspension: 0 }, line: 'M' });
+  check('a day with ZERO detected (sent + muted = 0) on a live funnel DOES alarm', /🚨 ZERO FACTS with a live funnel \(nothing detected, sent or muted\) — detector problem/.test(nothing), nothing);
+  check('a sent fact alone also clears it; a quiet funnel (≤20 rows) never alarms',
+    !/ZERO FACTS/.test(msgLine({ counts: { funding: 0, oi: 0, unlock: 0, suspension: 0 }, line: 'M' }, [...funnel, { ts: now, kind: 'FACT', type: 'LISTING', suppressed: null }]))
+    && !/ZERO FACTS/.test(msgLine({ counts: { funding: 0, oi: 0, unlock: 0, suspension: 0 }, line: 'M' }, funnel.slice(0, 20))));
+  check('muted OI/funding rows in outcomes are not double counted: the muted count comes from the four logs only',
+    /\(0 fact rows sent 24h · 0 muted detections 24h\)/.test(msgLine({ counts: { funding: 0, oi: 0, unlock: 0, suspension: 0 }, line: 'M' }, [...funnel, { ts: now, kind: 'FACT', type: 'OI', suppressed: 'muted:config' }])));
+
+  // ---- 2. refresh paused while unlocks are muted
+  const base = { provenance: 'sourced', source: 'defillama', chain: 'ethereum', maxSupply: 1e9, stage: 'STANDARD', mechanism: 'pending' };
+  const stamp = (days) => new Date(now - days * D).toISOString().slice(0, 16);
+  const stale = [{ ...base, sym: 'STL', sourceFetchedAt: stamp(23), sourceEvents: [{ t: Math.floor((now + 9 * D) / 1000), n: 5e7, cats: 'insiders' }] }];
+  const pausedF = U.sourcedFiring(now, stale, { paused: true }), liveF = U.sourcedFiring(now, stale, { paused: false });
+  check('paused (unlocks muted): the stale index reads "Unlock index: 23d old (refresh paused while unlocks muted)" with no 🚨 anywhere on the line, and the stale row is silent by design, not a fault',
+    /· Unlock index: 23d old \(refresh paused while unlocks muted\) ·/.test(pausedF.line) && !/🚨|⚠️/.test(pausedF.line) && pausedF.faultMute.length === 0 && pausedF.mute.includes('STL:stale') && /1 silent by design/.test(pausedF.line), pausedF.line);
+  check('not paused (UNLOCK_NOTICES=1): the same file raises 🚨 on the age and the stale row, as before',
+    /🚨 index 23d old — sourced rows are SILENT/.test(liveF.line) && /🚨 1 MUTE: STL:stale/.test(liveF.line), liveF.line);
+  const short = [{ ...base, sym: 'SHO', sourceFetchedAt: stamp(2), sourceEvents: [{ t: Math.floor((now + 5 * D) / 1000), n: 5e7, cats: 'insiders' }] }];
+  check('paused: the coverage arm loses its 🚨 the same way ("coverage horizon 5d (refresh paused while unlocks muted)")',
+    /coverage horizon 5d \(refresh paused while unlocks muted\)/.test(U.sourcedFiring(now, short, { paused: true }).line) && /🚨 coverage horizon 5d/.test(U.sourcedFiring(now, short, { paused: false }).line));
+  const dead = [{ ...base, sym: 'DED', sourceFetchedAt: stamp(2), sourceEvents: [{ t: Math.floor((now - 9 * D) / 1000), n: 5e7, cats: 'insiders' }] }];
+  check('paused: a fault that is not the refresh (no future event) still raises 🚨 MUTE', /🚨 1 MUTE: DED:no future event/.test(U.sourcedFiring(now, dead, { paused: true }).line));
+  check('the default follows the flag: muted (off) → paused form', config.unlockNotices || U.sourcedFiring(now, stale).line === pausedF.line);
+  check('sends nothing from stale rows: the existing staleness rule silences them (rowSilence → "stale")', U.rowSilence(stale[0], { now }) === 'stale');
+
+  // ---- 3. switching UNLOCK_NOTICES on with a stale index
+  const run = async (st, enabled, tokens, send = async () => [{ id: 1 }]) => {
+    const sends = [], logs = [];
+    const r = await T.unlockResumeCheck(now, { st, enabled, tokens, save: () => {}, log: (s) => logs.push(s), hasRecipients: () => true, send: async (t) => { sends.push(t); return send(t); } });
+    return { r, sends, logs };
+  };
+  const st = {};
+  const a = await run(st, false, stale);
+  check('flag off: nothing sent, the state remembers it was off', a.r === null && a.sends.length === 0 && st.unlockNoticesSeen === 'off');
+  const b = await run(st, true, stale);
+  check('flag switched ON with a stale index: ONE DM line, "refresh the unlock index before unlock messages resume", logged to bot.log',
+    b.sends.length === 1 && /refresh the unlock index before unlock messages resume/.test(b.sends[0]) && /23d old/.test(b.sends[0]) && !b.sends[0].includes('\n')
+    && /^\[unlocks\] resumed on a stale index · /.test(b.logs[0]) && st.unlockNoticesSeen === 'on', b.sends[0]);
+  const c = await run(st, true, stale);
+  check('…and only once: the next poll sends nothing', c.r === null && c.sends.length === 0);
+  const fresh = [{ ...stale[0], sourceFetchedAt: stamp(3) }];
+  const st2 = { unlockNoticesSeen: 'off' };
+  const e = await run(st2, true, fresh);
+  check('switched on with a FRESH index: no line', e.r === null && e.sends.length === 0 && st2.unlockNoticesSeen === 'on');
+  const st3 = {};
+  const f = await run(st3, true, stale);
+  check('a bot that never saw the flag off is not resuming: no line', f.sends.length === 0 && st3.unlockNoticesSeen === 'on');
+  const st4 = { unlockNoticesSeen: 'off' }, quietE = console.error; console.error = () => {};
+  const g = await run(st4, true, stale, async () => []);
+  console.error = quietE;
+  check('not delivered: not stamped, so the next poll tries again', g.r?.delivered === false && st4.unlockNoticesSeen === 'off');
+  check('the check runs every poll beside the refresh reminder', /await unlockResumeCheck\(\)\.catch/.test(readFileSync('src/index.js', 'utf8')));
 }
 
 // A block that mutes the console and forgets to restore it hides every section header after it.
