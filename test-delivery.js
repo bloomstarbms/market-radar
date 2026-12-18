@@ -2874,8 +2874,12 @@ console.log('74. MACRO MESSAGES — full names, one plain sentence, no bare abbr
   const m = await import('./src/sources/calendar/macro.js');
   const { renderMessage, formatAlert } = await import('./src/core/dispatcher.js');
   const { PUBLIC_MAX_LINES, PUBLIC_MAX_CHARS } = await import('./src/sources/calendar/unlocks.js');
-  const { proseProblems } = await import('./src/core/prose-lint.js');
-  const bare = (text) => text.replace(/\([^)]*\)/g, '').match(new RegExp('\\b(' + m.ABBREVIATIONS.join('|') + ')\\b'));
+  const { proseProblems, macroProblems } = await import('./src/core/prose-lint.js');
+  // 2026-12-18 (operator): "US CPI", "US PPI" and "US PCE" are allowed names in macro messages.
+  const bare = (text) => { const b = m.bareAbbreviation(text); return b ? [b] : null; };
+  check('the relaxed check allows exactly "US CPI", "US PPI", "US PCE"; any other bare abbreviation is still caught',
+    !bare('US CPI (yearly) came in at 2.9%') && !bare('US PPI · US PCE') && bare('CPI came in at 2.9%')?.[0] === 'CPI' && bare('US NFP')?.[0] === 'NFP' && bare('US FOMC')?.[0] === 'FOMC' && bare('the PPI rose')?.[0] === 'PPI');
+  check('the relaxation is macro-only: it lives in macro.js and the shared prose lint has no abbreviation rule', !/ALLOWED_SHORT|US CPI/.test(readFileSync('src/core/prose-lint.js', 'utf8')));
   const t0 = Date.UTC(2026, 9, 2, 12, 30);
   const events = {
     withFields: { id: 'nfp-2026-10', kind: 'NFP', tier: 'STANDARD', date: '2026-10-02', et: '08:30', verified: true, verifiedOn: '2026-09-25', name: 'Non-Farm Payrolls (US jobs report)', plain: 'How many jobs the US added last month, plus the unemployment rate — the Fed\'s main labour-market input.', prior: '+162k (Aug)', consensus: '+150k', consensusAsOf: '2026-09-30' },
@@ -2890,9 +2894,10 @@ console.log('74. MACRO MESSAGES — full names, one plain sentence, no bare abbr
     const msg = m.macroMessage(ev, stage, ctxFor(stage));
     const pub = renderMessage(msg, 'public'), op = renderMessage(msg, 'operator');
     const full = formatAlert({ source: 'CAL', type: 'MACRO', ...msg }, { kind: 'FACT' }, 'public').replace(/<[^>]+>/g, '');
-    const name = m.KIND_NAMES[ev.kind];
-    check(`${k} ${stage}: full name in the title, no bare abbreviation anywhere in the public rendering (header included), ≤${PUBLIC_MAX_LINES} lines / ≤${PUBLIC_MAX_CHARS} chars, lint-clean`,
-      pub.title.includes(name) && !bare(full) && pub.lines.length <= PUBLIC_MAX_LINES && pub.text.length <= PUBLIC_MAX_CHARS && pub.lines.concat(pub.title).every((l) => proseProblems(l).length === 0),
+    // Before the release: the full name. At the release (T+5m, T+30m): the short name (2026-12-18).
+    const name = stage === 't24h' || stage === 't60m' ? m.KIND_NAMES[ev.kind] : m.SHORT_NAMES[ev.kind];
+    check(`${k} ${stage}: ${stage === 't24h' || stage === 't60m' ? 'full' : 'short'} name in the title, no bare abbreviation anywhere in the public rendering (header included), ≤${PUBLIC_MAX_LINES} lines / ≤${PUBLIC_MAX_CHARS} chars, lint-clean`,
+      pub.title.includes(name) && !bare(full) && pub.lines.length <= PUBLIC_MAX_LINES && pub.text.length <= PUBLIC_MAX_CHARS && pub.lines.concat(pub.title).every((l) => macroProblems(l).length === 0),
       `title="${pub.title}" bare=${bare(full)?.[0] ?? '-'} lines=${pub.lines.length} chars=${pub.text.length}`);
     check(`${k} ${stage}: operator ⊇ public`, pub.lines.every((l) => op.lines.includes(l)));
   }
@@ -2905,10 +2910,15 @@ console.log('74. MACRO MESSAGES — full names, one plain sentence, no bare abbr
   check('T-60m: same header shape with "IN 60 MINUTES", the plain sentence, no advice line ("consider reducing" is gone)', /^⏰ IN 60 MINUTES · Federal Reserve rate decision$/.test(t60.title) && t60.lines.includes(m.KIND_PLAIN.FOMC) && !/consider reducing|frequently reverses/.test(t60.text));
   const op60 = renderMessage(m.macroMessage(events.bareFomc, 't60m', ctxFor('t60m')), 'operator');
   check('the hand-entered note (a frequency claim) renders to the OPERATOR only', /frequently reverses/.test(op60.text) && !/frequently reverses/.test(t60.text));
+  // 2026-12-18 (operator): no BTC/ETH line and no restated consensus in a release message; the
+  // reaction is in the operator copy, which goes to bot.log only.
   const t5 = renderMessage(m.macroMessage(events.withFields, 't5m', ctxFor('t5m')), 'public');
-  check('T+5m without the figure: "released — first reaction", the move from just before the release, consensus restated, and "not yet published at T+6m; the T+30m message carries it" (no "not fetched")', /^📊 Non-Farm Payrolls \(US jobs report\) released — first reaction \(T\+6m\)$/.test(t5.title) && /BTC \+0\.8% · ETH -0\.3% from just before the release/.test(t5.text) && /Consensus: \+150k \(as of 2026-09-30\)/.test(t5.text) && /The figure was not yet published at T\+6m; the T\+30m message carries it\./.test(t5.text) && !/not fetched/.test(t5.text));
+  const t5op = renderMessage(m.macroMessage(events.withFields, 't5m', ctxFor('t5m')), 'operator');
+  check('T+5m without the figure: "US jobs report: figure not published by T+6m" and the source; no BTC/ETH line, no consensus; the reaction is in the operator copy',
+    t5.title === 'US jobs report: figure not published by T+6m' && JSON.stringify(t5.lines) === JSON.stringify(['Source: BLS']) && !/BTC|ETH|Consensus/.test(t5.text)
+    && t5op.lines.includes('Reaction: BTC +0.8% · ETH -0.3% from just before the release to T+6m'), t5.text);
   const t30 = renderMessage(m.macroMessage(events.withFields, 't30m', ctxFor('t30m')), 'public');
-  check('T+30m: full name, initial move HOLDING, both readings, no follow-through claim', /Non-Farm Payrolls \(US jobs report\) · T\+31m — initial move is HOLDING/.test(t30.title) && /BTC \+1\.1% .* \(was \+0\.8% at the first reading\)/.test(t30.text) && /No claim about the follow-through rate yet/.test(t30.text));
+  check('T+30m without the figure: "not published by T+31m", no HOLDING/FADING line, no BTC line', t30.title === 'US jobs report: figure not published by T+31m' && !/HOLDING|BTC|follow-through/.test(t30.text), t30.text);
   // A directional plain in the DATA never renders: the built-in sentence does, and the operator is told (fixture 30 proves the lint; this proves the fallback).
   const bad = { ...events.withFields, plain: 'Soft print → cut odds rise → BTC bid' };
   const tbad = renderMessage(m.macroMessage(bad, 't24h', ctxFor('t24h')), 'public');
@@ -3619,24 +3629,43 @@ console.log('83. MACRO OUTCOMES — the Fed decision parsed from its statement, 
   // MESSAGES
   const fomcEv = { id: 'fomc-2026-10', kind: 'FOMC', tier: 'FULL', date: '2026-10-28', et: '14:00', verified: true };
   const t0 = m.etToUtc('2026-10-28', '14:00');
+  // MESSAGES (2026-12-18, operator): one headline, the source; the vote, the reaction and the
+  // statement detail are in the operator copy (bot.log only). The Fed shows no expectation
+  // until the operator enables it (FOMC is logged only).
   const msg = renderMessage(m.macroMessage(fomcEv, 't5m', { t0, now: t0 + 5 * 60e3, b: '0.22', e: '0.18', fig: fo }), 'public');
-  check('the T+5m message is the spec: "📊 Federal Reserve rate decision: held at 3.75–4.00%" · vote · the reaction to T+5m · the source', msg.title === '📊 Federal Reserve rate decision: held at 3.75–4.00%'
-    && JSON.stringify(msg.lines) === JSON.stringify(['Vote 10–2 · two dissents preferred a 0.25 point hike', 'BTC +0.22% · ETH +0.18% from just before the release to T+5m', 'Source: federalreserve.gov']));
+  const msgOp = renderMessage(m.macroMessage(fomcEv, 't5m', { t0, now: t0 + 5 * 60e3, b: '0.22', e: '0.18', fig: fo }), 'operator');
+  check('the Fed at T+5m: "Fed held rates at 3.75–4.00%" · "Source: Federal Reserve"; the vote and the reaction only in the operator copy', msg.title === 'Fed held rates at 3.75–4.00%'
+    && JSON.stringify(msg.lines) === JSON.stringify(['Source: Federal Reserve']) && msgOp.lines.includes('Vote 10–2 · two dissents preferred a 0.25 point hike') && msgOp.lines.includes('Reaction: BTC +0.22% · ETH +0.18% from just before the release to T+5m'), msg.text);
   check('facts only: the message passes the prose lint', [msg.title, ...msg.lines].every((l) => proseProblems(l).length === 0));
   const un = renderMessage(m.macroMessage(fomcEv, 't5m', { t0, now: t0 + 5 * 60e3, b: '0.22', e: '0.18', fig: { status: 'unparsed', source: 'federalreserve.gov', link: fo.link, why: 'decision sentence not found' } }), 'public');
-  check('an unparsed decision sends "decision published, not parsed" with the link, and no rate', un.title === '📊 Federal Reserve rate decision: decision published, not parsed' && un.lines.includes(`Statement: ${fo.link}`) && !/\d\.\d\d–/.test(un.text));
+  check('an unparsed decision sends "Fed rate decision published, not parsed" with the link, and no rate', un.title === 'Fed rate decision published, not parsed' && un.lines.includes(`Statement: ${fo.link}`) && !/\d\.\d\d–/.test(un.text));
+  // The REAL 9 Dec statement: a quarter-point raise. The bot sent "decision published, not parsed"
+  // (state fig5, 2026-12-09), because the sentence states the size before the range.
+  const dec9 = readFileSync('fixtures/fomc-monetary20261209a.htm', 'utf8');
+  const p9 = F.parseFomcStatement(dec9);
+  check('the REAL 9 Dec statement ("raise … by 1/4 percentage point to 4 to 4-1/4 percent") parses: raised to 4.00–4.25%, vote 12–0', /decided to raise the target range for the federal funds rate by 1\/4 percentage point to 4 to 4-1\/4 percent/.test(F.statementText(dec9))
+    && p9.decision?.action === 'raise' && p9.decision.lo === 4 && p9.decision.hi === 4.25 && F.fomcSummary(p9)?.line === 'Raised to 4.00–4.25% · vote 12–0', JSON.stringify(p9));
+  const s9 = F.fomcSummary(p9);
+  const fo9 = { status: 'ok', source: 'federalreserve.gov', headline: s9.headline, detail: s9.detail, action: s9.action, range: s9.range };
+  check('…and renders "Fed raised rates to 4.00–4.25%"', renderMessage(m.macroMessage({ ...fomcEv, id: 'fomc-2026-12', date: '2026-12-09' }, 't5m', { t0, now: t0 + 5 * 60e3, fig: fo9 }), 'public').title === 'Fed raised rates to 4.00–4.25%', JSON.stringify(fo9));
+  const cutFig = { status: 'ok', source: 'federalreserve.gov', headline: 'lowered to 3.50–3.75%', action: 'lower', range: '3.50–3.75%' };
+  check('a cut renders "Fed cut rates to 3.50–3.75%"', renderMessage(m.macroMessage(fomcEv, 't5m', { t0, now: t0 + 5 * 60e3, fig: cutFig }), 'public').title === 'Fed cut rates to 3.50–3.75%');
   const nfpEv = { id: 'nfp-2026-10', kind: 'NFP', tier: 'STANDARD', date: '2026-10-02', et: '08:30' }, n0 = m.etToUtc('2026-10-02', '08:30');
   const nm = renderMessage(m.macroMessage(nfpEv, 't5m', { t0: n0, now: n0 + 5 * 60e3, b: '0.25', e: '0.11', fig: nfp }), 'public');
-  check('payrolls T+5m: "📊 Non-Farm Payrolls (US jobs report): +29k jobs in Sep (first estimate)", unemployment, reaction, source', nm.title === '📊 Non-Farm Payrolls (US jobs report): +29k jobs in Sep (first estimate)' && nm.lines[0] === 'Unemployment 4.2% (prior 4.1%)' && nm.lines.at(-1) === 'Source: bls.gov');
+  const nmOp = renderMessage(m.macroMessage(nfpEv, 't5m', { t0: n0, now: n0 + 5 * 60e3, b: '0.25', e: '0.11', fig: nfp }), 'operator');
+  check('payrolls T+5m: "US jobs report: +29K jobs" · "Source: BLS"; unemployment and the reaction in the operator copy', nm.title === 'US jobs report: +29K jobs' && JSON.stringify(nm.lines) === JSON.stringify(['Source: BLS'])
+    && nmOp.lines.includes('Unemployment 4.2% (prior 4.1%)') && nmOp.lines.includes('+29k jobs in Sep (first estimate)'), nm.text);
   const pend = renderMessage(m.macroMessage(nfpEv, 't5m', { t0: n0, now: n0 + 5 * 60e3, b: '0.25', e: '0.11', fig: { status: 'pending', why: 'x' } }), 'public');
   const late = renderMessage(m.macroMessage(nfpEv, 't30m', { t0: n0, now: n0 + 30 * 60e3, b5: '0.25', b30: '0.40', held: 'HOLDING', fig: nfp }), 'public');
   const never = renderMessage(m.macroMessage(nfpEv, 't30m', { t0: n0, now: n0 + 30 * 60e3, b5: '0.25', b30: '0.40', held: 'HOLDING', fig: { status: 'pending', why: 'x' } }), 'public');
-  check('not out at T+5m: T+5m says so and points to T+30m; T+30m carries the figure, or says it was not out by T+30m', /The figure was not yet published at T\+5m; the T\+30m message carries it\./.test(pend.text)
-    && late.title === '📊 Non-Farm Payrolls (US jobs report) · T+30m: +29k jobs in Sep (first estimate)' && /The figure was not out by T\+30m; no later message will carry it\./.test(never.text));
-  check('a STANDARD event owes a T+30m message only when T+5m lacked the figure; "not fetched" (no key) is final', m.figureNeededAt30({ status: 'pending' }) && m.figureNeededAt30({ status: 'error' }) && m.figureNeededAt30(undefined)
+  check('not out: T+30m carries the figure in the same short form, or says "not published by T+30m"; the poller sends nothing at T+5m while the figure is not out',
+    pend.title === 'US jobs report: figure not published by T+5m' && late.title === 'US jobs report: +29K jobs' && never.title === 'US jobs report: figure not published by T+30m');
+  check('a T+30m message is owed only when T+5m lacked the figure; "not fetched" (no key) is final', m.figureNeededAt30({ status: 'pending' }) && m.figureNeededAt30({ status: 'error' }) && m.figureNeededAt30(undefined)
     && !m.figureNeededAt30({ status: 'ok' }) && !m.figureNeededAt30({ status: 'unparsed' }) && !m.figureNeededAt30({ status: 'unavailable' }));
   const pce = renderMessage(m.macroMessage({ id: 'pce-2026-10', kind: 'PCE', tier: 'STANDARD', date: '2026-10-29', et: '08:30' }, 't5m', { t0: n0, now: n0 + 5 * 60e3, b: '0.1', e: '0.1', fig: { status: 'unavailable', why: 'no BEA_API_KEY' } }), 'public');
-  check('"not fetched by this bot" remains ONLY where nothing is fetched (PCE without a key)', /Actual figure: not fetched by this bot\./.test(pce.text) && !/not fetched/.test(nm.text + pend.text + late.text + never.text + msg.text + un.text));
+  check('"not fetched by this bot" remains ONLY where nothing is fetched (PCE without a key)', /not fetched by this bot/.test(pce.title) && !/not fetched/.test(nm.text + pend.text + late.text + never.text + msg.text + un.text));
+  check('PCE is LEFT OUT of messages while there is no BEA key, and only then (operator, 2026-12-18)', m.pceLeftOut({ kind: 'PCE' }, { beaKey: '' }) && !m.pceLeftOut({ kind: 'PCE' }, { beaKey: 'k' }) && !m.pceLeftOut({ kind: 'CPI' }, { beaKey: '' })
+    && /if \(pceLeftOut\(ev\)\) \{[\s\S]{0,200}rec\.fired\[stage\] = 'left-out:no-bea-key'/.test(readFileSync('src/sources/calendar/macro.js', 'utf8')));
   const stB = {}, bud = m.blsBudget(stB, Date.UTC(2026, 9, 29, 12));
   let took = 0; for (let i = 0; i < 30; i++) if (bud.take()) took++;
   check('the keyless BLS budget allows 24 queries a UTC day (one of 25 held back) and resets the next day', took === 24 && m.blsBudget(stB, Date.UTC(2026, 9, 30, 1)).take() === true);
@@ -3644,7 +3673,9 @@ console.log('83. MACRO OUTCOMES — the Fed decision parsed from its statement, 
   await m.cachedFigure(nfpEv, rec, 'fig5', {}, 1e12, ff); await m.cachedFigure(nfpEv, rec, 'fig5', {}, 1e12 + 60e3, ff); await m.cachedFigure(nfpEv, rec, 'fig5', {}, 1e12 + 6 * 60e3, ff);
   await m.cachedFigure(nfpEv, { fig5: { status: 'ok', headline: 'h', at: 1 } }, 'fig5', {}, 1e12, ff);
   check('a retried send does not re-fetch every poll: "not out" is re-asked at most every 5 min, a final answer never', calls === 2);
-  check('the poller fetches the figure at T+5m and, for a STANDARD event, sends T+30m only when the figure is still owed', (() => { const src = readFileSync('src/sources/calendar/macro.js', 'utf8'); return /stage === 't30m' && ev\.tier === 'STANDARD' && !\(hasFigure && rec\.fired\.t5m && figureNeededAt30\(rec\.fig5\)\)/.test(src) && /cachedFigure\(ev, rec, 'fig5'/.test(src) && /cachedFigure\(ev, rec, 'fig30'/.test(src); })());
+  check('the poller fetches the figure at T+5m, sends nothing until it is out (re-asked until T+30m), and sends T+30m only when the figure is still owed, for EVERY tier (one message per release)', (() => { const src = readFileSync('src/sources/calendar/macro.js', 'utf8');
+    return /stage === 't30m' && !\(hasFigure && rec\.fired\.t5m && figureNeededAt30\(rec\.fig5\)\)/.test(src) && /cachedFigure\(ev, rec, 'fig5'/.test(src) && /cachedFigure\(ev, rec, 'fig30'/.test(src)
+      && /if \(hasFigure && !\['ok', 'unparsed'\]\.includes\(ctx\.fig\?\.status\)\) \{\s*if \(now < t0 \+ STAGE_AT\.t30m\) continue;\s*rec\.fired\.t5m = `held:/.test(src) && /operatorCopy: 'log'/.test(src); })());
 }
 
 console.log('84. ETF FLOWS — one daily FACT from SoSoValue; a pending fund is missing, never zero; a late report edits the message');
@@ -4864,33 +4895,46 @@ console.log('105. macro forecasts: ForexFactory snapshot at T-60m, matched by co
     && realSnap.items.headline_mm.forecast === 0.4 && realSnap.items.core_mm.forecast === 0.3 && !realSnap.problems.length, JSON.stringify(realSnap));
   const ppiSnap = fc.buildSnapshot('PPI', ff.events, p0, ffAt);
   check('the 11 Nov capture, taken 47h before the release, gives the same two forecasts', ppiSnap.status === 'ok' && ppiSnap.takenAt === ff.fetchedAt && ppiSnap.items.headline_mm.forecast === 0.4 && ppiSnap.items.core_mm.forecast === 0.3);
-  const ppi = renderMessage(m.macroMessage(ppiEv, 't5m', { t0: p0, now: p0 + 6 * 60e3, b: '1.08', e: '1.00', fig: ppiFig, snapshot: realSnap }), 'public');
-  const ppiOp = renderMessage(m.macroMessage(ppiEv, 't5m', { t0: p0, now: p0 + 6 * 60e3, b: '1.08', e: '1.00', fig: ppiFig, snapshot: realSnap }), 'operator');
-  check('the REAL October PPI renders exactly as the bot sent it at 13:35Z (bot.log): y/y actual · previous, m/m actual · forecast · previous, source names both',
-    ppi.title === '📊 Producer Price Index (wholesale inflation) · Oct'
-    && JSON.stringify(ppi.lines) === JSON.stringify(['Headline y/y: 6.5% · previous 6.3%', 'Core y/y: 5.0% · previous 5.0%', 'Headline m/m: 0.3% · forecast 0.4% · previous 1.4%',
-      'Core m/m: 0.3% · forecast 0.3% · previous 0.8%', 'BTC +1.08% · ETH +1.00% from just before the release to T+6m', 'Source: BLS · forecast: ForexFactory']), ppi.lines.join(' | '));
+  // 2026-12-18 (operator): ONE headline figure. The yearly figure, with Myfxbook's yearly consensus
+  // as "Expectations:" when its monthly figures agree with ForexFactory's. The real Myfxbook feed of
+  // 13 Nov was fetched at 14:31Z, AFTER the release (fixtures/myfxbook-2026-11-13-ppi.json): it is
+  // refused as a snapshot, and its consensus column is rendered here under a fixture stamp (T-59m).
+  const liveKinds = new Set(['PPI']);
+  const novFeed = JSON.parse(readFileSync('fixtures/myfxbook-2026-11-13-ppi.json', 'utf8'));
+  check('the 13 Nov Myfxbook feed is what it says: fetched 14:31Z (61 min after the release), so it is REFUSED as a snapshot',
+    novFeed.fetchedAt === '2026-11-13T14:31:55.655Z' && fc.buildMyfxbookSnapshot('PPI', novFeed.body, p0, Date.parse(novFeed.fetchedAt)).status === 'refused');
+  const novMfx = fc.buildMyfxbookSnapshot('PPI', novFeed.body, p0, p0 - 59 * 60e3);
+  check('13 Nov consensus as listed: PPI YoY 6.6%, Core PPI YoY 5.0%, PPI MoM 0.4%, Core PPI MoM 0.3% (the monthly ones equal ForexFactory\'s)',
+    novMfx.items.headline_yy.raw === '6.6%' && novMfx.items.core_yy.raw === '5.0%' && novMfx.items.headline_mm.raw === '0.4%' && novMfx.items.core_mm.raw === '0.3%' && !novMfx.problems.length, JSON.stringify(novMfx.items));
+  const ctxNov = { t0: p0, now: p0 + 6 * 60e3, b: '1.08', e: '1.00', fig: ppiFig, snapshot: realSnap, myfxbook: novMfx, live: liveKinds };
+  const ppi = renderMessage(m.macroMessage(ppiEv, 't5m', ctxNov), 'public');
+  const ppiOp = renderMessage(m.macroMessage(ppiEv, 't5m', ctxNov), 'operator');
+  check('the REAL October PPI in the new format: "US PPI (yearly) came in at 6.5%" · "Expectations: 6.6%" · "Source: BLS · expectations: Myfxbook", nothing else',
+    ppi.title === 'US PPI (yearly) came in at 6.5%' && JSON.stringify(ppi.lines) === JSON.stringify(['Expectations: 6.6%', 'Source: BLS · expectations: Myfxbook']), ppi.text);
+  check('no core line, no m/m line, no previous figure, no BTC/ETH line in the public message', !/core|m\/m|monthly|previous|BTC|ETH/i.test(ppi.text));
   check('the fixture reproduces the live figure rows the bot stored at T+5m, value for value', ['headline_yy', 'core_yy', 'headline_mm', 'core_mm'].every((k) => {
     const a = ppiFig.rows.find((r) => r.key === k), b = live.fig5.rows.find((r) => r.key === k); return a && b && a.actual === b.actual && a.previous === b.previous; }));
-  check('within the public cap, lint-clean (direction, frequency, release spin), and the operator sees when the snapshot was taken and that the yearly figures were computed (keyless capture)',
-    ppi.lines.length <= PUBLIC_MAX_LINES && ppi.text.length <= PUBLIC_MAX_CHARS && [ppi.title, ...ppi.lines].every((l) => !macroProblems(l).length)
-    && ppiOp.lines.includes('Forecast snapshot taken 2026-11-13T12:30Z from ForexFactory, before the release') && ppiOp.lines.includes('Yearly: Headline y/y computed from BLS index levels · Core y/y computed from BLS index levels'), ppiOp.lines.join(' | '));
+  check('the full detail stays in the operator copy (bot.log): every figure line with forecast and previous, the reaction, both snapshot stamps, why the expectation was shown',
+    ['Headline y/y: 6.5% · previous 6.3%', 'Core y/y: 5.0% · previous 5.0%', 'Headline m/m: 0.3% · forecast 0.4% · previous 1.4%', 'Core m/m: 0.3% · forecast 0.3% · previous 0.8%',
+      'Reaction: BTC +1.08% · ETH +1.00% from just before the release to T+6m', 'Forecast snapshot taken 2026-11-13T12:30Z from ForexFactory, before the release',
+      'Yearly: Headline y/y computed from BLS index levels · Core y/y computed from BLS index levels'].every((l) => ppiOp.lines.includes(l))
+    && ppiOp.lines.some((l) => /^Expectations: 6\.6% from Myfxbook · monthly figures agree within 0\.1pp/.test(l)) && ppiOp.lines.some((l) => /^Myfxbook snapshot ok at 2026-11-13T12:31Z: headline_yy 6\.6%/.test(l)), ppiOp.lines.join(' | '));
+  check('within the public cap and lint-clean (direction, frequency, release spin)', ppi.lines.length <= PUBLIC_MAX_LINES && ppi.text.length <= PUBLIC_MAX_CHARS && [ppi.title, ...ppi.lines].every((l) => !macroProblems(l).length));
   const ffPrev = (t) => ff.events.find((e) => e.country === 'USD' && e.title === t).previous;
-  check('"previous" comes from BLS with its revision, never from the forecast source: ForexFactory said September was 1.3% / 0.7%; BLS revised it to 1.4% / 0.8%, and the message says 1.4% / 0.8%',
-    ffPrev('PPI m/m') === '1.3%' && ffPrev('Core PPI m/m') === '0.7%' && /previous 1\.4%$/.test(ppi.lines[2]) && /previous 0\.8%$/.test(ppi.lines[3]));
-  const ppi2 = renderMessage(m.macroMessage(ppiEv, 't5m', { t0: p0, now: p0 + 6 * 60e3, b: '1.08', e: '1.00', fig: ppiFig, snapshot: ppiSnap }), 'public');
-  check('the 11 Nov snapshot renders the same public block (same forecasts; only the operator stamp differs)', ppi2.text === ppi.text);
-  const t30 = renderMessage(m.macroMessage(ppiEv, 't30m', { t0: p0, now: p0 + 30 * 60e3, b5: '1.08', b30: '0.90', held: 'HOLDING', fig: ppiFig, snapshot: realSnap }), 'public');
-  check('the T+30m message (when it carries the figure) renders the same block', t30.title === '📊 Producer Price Index (wholesale inflation) · Oct (T+30m)' && t30.lines[2] === ppi.lines[2] && t30.lines.at(-1) === 'Source: BLS · forecast: ForexFactory');
+  check('"previous" in the operator copy comes from BLS with its revision, never from the forecast source: ForexFactory said 1.3% / 0.7%; BLS revised it to 1.4% / 0.8%',
+    ffPrev('PPI m/m') === '1.3%' && ffPrev('Core PPI m/m') === '0.7%' && ppiOp.lines.some((l) => /^Headline m\/m: .* previous 1\.4%$/.test(l)) && ppiOp.lines.some((l) => /^Core m\/m: .* previous 0\.8%$/.test(l)));
+  const ppi2 = renderMessage(m.macroMessage(ppiEv, 't5m', { ...ctxNov, snapshot: ppiSnap }), 'public');
+  check('the 11 Nov ForexFactory snapshot (same monthly forecasts) renders the same public message', ppi2.text === ppi.text);
+  const t30 = renderMessage(m.macroMessage(ppiEv, 't30m', { ...ctxNov, now: p0 + 30 * 60e3, b5: '1.08', b30: '0.90' }), 'public');
+  check('the T+30m message (when it carries the figure) is the same short message', t30.title === ppi.title && JSON.stringify(t30.lines) === JSON.stringify(ppi.lines));
 
-  // ---- missing forecast
-  const none = renderMessage(m.macroMessage(ppiEv, 't5m', { t0: p0, now: p0 + 6 * 60e3, b: '1.08', e: '1.00', fig: ppiFig, snapshot: null }), 'public');
-  check('no snapshot: the m/m lines say "forecast: not available"; the y/y lines never carry a forecast field; the source names BLS only',
-    none.lines[2] === 'Headline m/m: 0.3% · forecast: not available · previous 1.4%' && none.lines[3] === 'Core m/m: 0.3% · forecast: not available · previous 0.8%'
-    && !/forecast/.test(none.lines[0] + none.lines[1]) && none.lines.at(-1) === 'Source: BLS', none.lines.join(' | '));
-  const oneMissing = { ...realSnap, items: { headline_mm: realSnap.items.headline_mm } };
-  const part = renderMessage(m.macroMessage(ppiEv, 't5m', { t0: p0, now: p0 + 6 * 60e3, b: '1.08', e: '1.00', fig: ppiFig, snapshot: oneMissing }), 'public');
-  check('one series not captured: only that line says "not available"; the other keeps its forecast', part.lines[2] === 'Headline m/m: 0.3% · forecast 0.4% · previous 1.4%' && part.lines[3] === 'Core m/m: 0.3% · forecast: not available · previous 0.8%');
+  // ---- missing expectation: the line is LEFT OUT, no "not available" text
+  const none = renderMessage(m.macroMessage(ppiEv, 't5m', { ...ctxNov, snapshot: null, myfxbook: null }), 'public');
+  check('no snapshot: no "Expectations" line and no "not available" text; the source names BLS only', none.title === ppi.title && JSON.stringify(none.lines) === JSON.stringify(['Source: BLS']) && !/not available/.test(none.text), none.text);
+  const noMfx = renderMessage(m.macroMessage(ppiEv, 't5m', { ...ctxNov, myfxbook: null }), 'operator');
+  check('a ForexFactory snapshot alone shows nothing (it has no yearly row); the operator copy says why', !noMfx.lines.some((l) => /^Expectations: \d/.test(l)) && noMfx.lines.some((l) => /^Expectations: none shown · no usable Myfxbook yearly consensus \(none was taken before the release\)/.test(l)), noMfx.lines.join(' | '));
+  const noFf = renderMessage(m.macroMessage(ppiEv, 't5m', { ...ctxNov, snapshot: null }), 'operator');
+  check('Myfxbook with NO ForexFactory snapshot: no cross-check, so its yearly figure is dropped', !noFf.lines.includes('Expectations: 6.6%') && noFf.lines.some((l) => /dropped: no monthly series in both snapshots/.test(l)), noFf.lines.join(' | '));
 
   // ---- a forecast fetched after the release is refused
   const cpiEv = { id: 'cpi-2026-11', kind: 'CPI', tier: 'FULL', date: '2026-11-10', et: '08:30' };
@@ -4900,15 +4944,15 @@ console.log('105. macro forecasts: ForexFactory snapshot at T-60m, matched by co
     ff.events.some((e) => e.country === 'USD' && e.title === 'CPI m/m') && cpiSnap.status === 'refused' && /at or after the 2026-11-10T13:30Z release/.test(cpiSnap.why) && !cpiSnap.items);
   const forged = { status: 'ok', source: 'ForexFactory', takenAt: ff.fetchedAt, items: fc.pickForecasts('CPI', ff.events, c0).items, problems: [] };
   const cpiFig = F.blsFigure('CPI', blsReal, cpiEv);
-  const cpi = renderMessage(m.macroMessage(cpiEv, 't5m', { t0: c0, now: c0 + 5 * 60e3, b: '0.31', e: '0.42', fig: cpiFig, snapshot: forged }), 'public');
-  check('a record marked ok but stamped after the release is still not read: usableForecast null, the message says "forecast: not available"',
-    Object.keys(forged.items).length === 2 && fc.usableForecast(forged, c0) === null && cpi.lines[0] === 'Headline m/m: 0.4% · forecast: not available · previous 0.6%' && !/forecast 0\.3%/.test(cpi.text), cpi.lines.join(' | '));
+  const cpi = renderMessage(m.macroMessage(cpiEv, 't5m', { t0: c0, now: c0 + 5 * 60e3, b: '0.31', e: '0.42', fig: cpiFig, snapshot: forged, live: new Set(['PPI', 'CPI']) }), 'public');
+  check('a record marked ok but stamped after the release is still not read (CPI enabled for this check): usableForecast null, no "Expectations" line',
+    Object.keys(forged.items).length === 2 && fc.usableForecast(forged, c0) === null && !/Expectations/.test(cpi.text) && !/0\.3%/.test(cpi.text), cpi.text);
   let fetched = 0;
   const late = await fc.takeSnapshot(cpiEv, c0, { now: c0 + 1, fetchImpl: async () => { fetched++; return { ok: true, json: async () => ff.events }; } });
   check('takeSnapshot at or after the release refuses without fetching', late.status === 'refused' && fetched === 0);
   const cpiOp = renderMessage(m.macroMessage(cpiEv, 't5m', { t0: c0, now: c0 + 5 * 60e3, b: '0.31', e: '0.42', fig: cpiFig, snapshot: forged }), 'operator');
-  check('the REAL October CPI (keyless capture): 0.4% m/m (previous 0.6%), core 0.3% (previous 0.3%); both y/y lines LEFT OUT of the public message (no October 2025 index), the reason in the operator lines; "not computable" appears nowhere',
-    cpi.title === '📊 Consumer Price Index (US inflation) · Oct' && cpi.lines[1] === 'Core m/m: 0.3% · forecast: not available · previous 0.3%' && !/y\/y/.test(cpi.text) && !/not computable/.test(cpi.text + cpiOp.text)
+  check('the REAL October CPI (keyless capture): no yearly figure (no October 2025 index), so the headline is the MONTHLY one and says so: "US CPI (monthly) came in at 0.4%"; the reason in the operator lines; "not computable" appears nowhere',
+    cpi.title === 'US CPI (monthly) came in at 0.4%' && cpiOp.lines.includes('Core m/m: 0.3% · forecast: not available · previous 0.3%') && !/y\/y|yearly/.test(cpi.text) && !/not computable/.test(cpi.text + cpiOp.text)
     && cpiOp.lines.includes('Headline y/y omitted: BLS published no 12-month change for Oct 2026 and has no Oct 2025 index') && cpiOp.lines.includes('Core y/y omitted: BLS published no 12-month change for Oct 2026 and has no Oct 2025 index'), cpiOp.lines.join(' | '));
 
   // ---- matching: country + title, at the release time, one row, a plain percentage
@@ -4920,23 +4964,26 @@ console.log('105. macro forecasts: ForexFactory snapshot at T-60m, matched by co
   const odd = ff.events.map((e) => (e.country === 'USD' && e.title === 'Core PPI m/m' ? { ...e, forecast: '0.3' } : e));
   check('a forecast that is not a plain percentage is left out', !fc.pickForecasts('PPI', odd, p0).items.core_mm);
   check('a row at another time (the CPI rows, three days earlier) is not a PPI forecast, and CPI rows are found only at the CPI time', Object.keys(fc.pickForecasts('CPI', ff.events, p0).items).length === 0 && Object.keys(fc.pickForecasts('CPI', ff.events, c0).items).length === 2);
-  check('only CPI and PPI are enabled; NFP, PCE and the Fed have no forecast mapping until their week\'s file is reported', Object.keys(fc.FORECAST_MAP).join() === 'CPI,PPI'
-    && Object.values(fc.FORECAST_MAP).every((k) => Object.keys(k).join() === 'headline_mm,core_mm'));
+  check('ForexFactory maps CPI and PPI monthly lines, payrolls ("Non-Farm Employment Change") and the Fed ("Federal Funds Rate"); PCE has no mapping (left out)', Object.keys(fc.FORECAST_MAP).join() === 'CPI,PPI,NFP,FOMC'
+    && fc.FORECAST_MAP.CPI && Object.keys(fc.FORECAST_MAP.PPI).join() === 'headline_mm,core_mm' && fc.FORECAST_MAP.NFP.payrolls.title === 'Non-Farm Employment Change' && fc.FORECAST_MAP.FOMC.rate.title === 'Federal Funds Rate' && !fc.FORECAST_MAP.PCE && !fc.MYFX_MAP.PCE);
 
   // ---- the snapshot window and the poller
   const rec = {};
   check('the snapshot is due from T-60m to the release, never before or at it', !fc.snapshotDue(ppiEv, rec, p0, p0 - 61 * 60e3) && fc.snapshotDue(ppiEv, rec, p0, p0 - 60 * 60e3) && fc.snapshotDue(ppiEv, rec, p0, p0 - 60e3) && !fc.snapshotDue(ppiEv, rec, p0, p0));
   check('a good snapshot is never retaken; a failed one is retried at most every 5 min', !fc.snapshotDue(ppiEv, { forecast: ppiSnap }, p0, p0 - 30 * 60e3)
     && !fc.snapshotDue(ppiEv, { forecast: { status: 'failed' }, forecastTriedAt: p0 - 30 * 60e3 }, p0, p0 - 27 * 60e3) && fc.snapshotDue(ppiEv, { forecast: { status: 'failed' }, forecastTriedAt: p0 - 30 * 60e3 }, p0, p0 - 25 * 60e3)
-    && !fc.snapshotDue({ ...ppiEv, kind: 'NFP' }, {}, p0, p0 - 30 * 60e3));
+    && fc.snapshotDue({ ...ppiEv, kind: 'NFP' }, {}, p0, p0 - 30 * 60e3) && !fc.snapshotDue({ ...ppiEv, kind: 'PCE' }, {}, p0, p0 - 30 * 60e3));
   const taken = await fc.takeSnapshot(ppiEv, p0, { now: p0 - 59 * 60e3, fetchImpl: async () => ({ ok: true, json: async () => ff.events }) });
   check('takeSnapshot inside the window stamps when it was taken and holds the matched series', taken.status === 'ok' && taken.takenAt === new Date(p0 - 59 * 60e3).toISOString() && taken.items.headline_mm.forecast === 0.4);
   const failed = await fc.takeSnapshot(ppiEv, p0, { now: p0 - 59 * 60e3, fetchImpl: async () => ({ ok: false, status: 503 }) });
   check('a failed fetch is a stamped failure, not a forecast', failed.status === 'failed' && /HTTP 503/.test(failed.why) && fc.usableForecast(failed, p0) === null);
   const msrc = readFileSync('src/sources/calendar/macro.js', 'utf8');
-  check('pollMacro takes the snapshot through snapshotDue/takeSnapshot and hands ONLY rec.forecast to the message', /if \(snapshotDue\(ev, rec, t0, now\)\) \{[\s\S]{0,120}rec\.forecast = await takeSnapshot\(ev, t0, \{ now \}\)/.test(msrc) && /const ctx = \{ t0, now, due, snapshot: rec\.forecast \?\? null \}/.test(msrc) && !/FF_URL/.test(msrc));
+  check('pollMacro takes both snapshots through their Due/take functions and hands ONLY rec.forecast and rec.myfxbook to the message', /if \(snapshotDue\(ev, rec, t0, now\)\) \{[\s\S]{0,120}rec\.forecast = await takeSnapshot\(ev, t0, \{ now \}\)/.test(msrc)
+    && /if \(myfxbookDue\(ev, rec, t0, now\)\) \{[\s\S]{0,120}rec\.myfxbook = await takeMyfxbook\(ev, t0, \{ now \}\)/.test(msrc)
+    && /const ctx = \{ t0, now, due, snapshot: rec\.forecast \?\? null, myfxbook: rec\.myfxbook \?\? null, live: config\.macroExpectations \}/.test(msrc) && !/FF_URL|MYFXBOOK_URL/.test(msrc));
   const hb = fc.forecastStatus({ macro: { 'ppi-2026-11': { forecast: ppiSnap } } }).line;
-  check('heartbeat: which releases get a forecast, from where, and the last snapshot', hb === 'Macro forecasts: CPI · PPI monthly lines from ForexFactory, saved once at T-60m · last snapshot ppi-2026-11 at 2026-11-11T15:44Z: 2 of 2 series', hb);
+  check('heartbeat: where expectations come from, which kinds show them, which are logged only, and the last snapshot',
+    hb === 'Macro expectations: Myfxbook (yearly) and ForexFactory (monthly, payrolls, Fed), saved once at T-60m · shown: PPI · logged only: CPI · NFP · FOMC · last snapshot ppi-2026-11 ForexFactory at 2026-11-11T15:44Z: 2 of 2 series', hb);
 
   // ---- the lint
   check('the lint catches "hotter than expected" and each listed word', macroProblems('Inflation came in hotter than expected').length === 1
@@ -5024,20 +5071,21 @@ console.log('107. yearly lines: BLS-published 12-month change, else computed fro
   const pubOp = msg(ppiEv, p0, pPub, snap, 'operator');
   check('PPI with the key: the y/y lines use BLS\'s PUBLISHED 12-month change (6.5%, previous 6.3%; core 5.0%, previous 5.0%), and the operator line says so',
     row(pPub, 'headline_yy').basis === 'published' && row(pPub, 'headline_yy').actual === 6.5 && row(pPub, 'headline_yy').previous === 6.3 && row(pPub, 'core_yy').actual === 5.0 && row(pPub, 'core_yy').basis === 'published'
-    && pubOp.lines.includes('Yearly: Headline y/y published by BLS · Core y/y published by BLS') && msg(ppiEv, p0, pPub, snap).lines[0] === 'Headline y/y: 6.5% · previous 6.3%', pubOp.lines.join(' | '));
+    && pubOp.lines.includes('Yearly: Headline y/y published by BLS · Core y/y published by BLS') && pubOp.lines.includes('Headline y/y: 6.5% · previous 6.3%') && msg(ppiEv, p0, pPub, snap).title === 'US PPI (yearly) came in at 6.5%', pubOp.lines.join(' | '));
   const tweaked = JSON.parse(JSON.stringify(calc.response));
   tweaked.Results.series.find((s) => s.seriesID === 'WPUFD4').data.find((d) => d.year === '2026' && d.period === 'M10').calculations.pct_changes['12'] = '9.9';
   check('MUTATION, the published figure changed to 9.9: the line says 9.9% — the published figure wins over the index levels (which give 6.5)', row(F.blsFigure('PPI', tweaked, ppiEv), 'headline_yy').actual === 9.9);
-  const sepCpi = msg(sepCpiEv, s0, F.blsFigure('CPI', calc.response, sepCpiEv));
-  check('CPI with a published 12-month change renders it: September 2026 CPI, real keyed capture, "Headline y/y: 3.7% · previous 2.9%"-shaped line from BLS\'s own figure',
-    row(F.blsFigure('CPI', calc.response, sepCpiEv), 'headline_yy').basis === 'published' && /^Headline y\/y: 3\.7% · previous \d+\.\d%$/.test(sepCpi.lines[0]), sepCpi.lines.join(' | '));
+  const sepCpi = msg(sepCpiEv, s0, F.blsFigure('CPI', calc.response, sepCpiEv), null, 'operator');
+  check('CPI with a published 12-month change renders it: September 2026 CPI, real keyed capture, headline "US CPI (yearly) came in at 3.7%", the "Headline y/y: 3.7% · previous 2.9%"-shaped line in the operator copy',
+    row(F.blsFigure('CPI', calc.response, sepCpiEv), 'headline_yy').basis === 'published' && sepCpi.title === 'US CPI (yearly) came in at 3.7%' && sepCpi.lines.some((l) => /^Headline y\/y: 3\.7% · previous \d+\.\d%$/.test(l)), sepCpi.lines.join(' | '));
 
   // ---- 3. omitted: October 2026 CPI (real): BLS published none and has no October 2025 index
   const cOct = F.blsFigure('CPI', calc.response, cpiEv);
   const cOctPub = msg(cpiEv, c0, cOct), cOctOp = msg(cpiEv, c0, cOct, null, 'operator');
   check('October 2026 CPI, real keyed capture: BLS published NO 12-month change (and has no October 2025 index) — both y/y lines are left out of the public message, the reason logged in the operator lines',
     row(cOct, 'headline_yy').actual === null && row(cOct, 'headline_yy').basis === null && !/y\/y/.test(cOctPub.text) && !/not computable/.test(cOctPub.text)
-    && cOctOp.lines.includes('Headline y/y omitted: BLS published no 12-month change for Oct 2026 and has no Oct 2025 index') && cOctPub.lines[0] === 'Headline m/m: 0.4% · forecast: not available · previous 0.6%', cOctOp.lines.join(' | '));
+    && cOctOp.lines.includes('Headline y/y omitted: BLS published no 12-month change for Oct 2026 and has no Oct 2025 index') && cOctPub.title === 'US CPI (monthly) came in at 0.4%'
+    && cOctOp.lines.includes('Headline m/m: 0.4% · forecast: not available · previous 0.6%'), cOctOp.lines.join(' | '));
 
   // ---- 2. computed, whatever happened to the key
   const calls = [];
@@ -5048,7 +5096,7 @@ console.log('107. yearly lines: BLS-published 12-month change, else computed fro
   const rejMsg = msg(ppiEv, p0, rejected, snap), rejOp = msg(ppiEv, p0, rejected, snap, 'operator');
   check('KEY REJECTED, both index levels present: retried once without the key, and the y/y lines render the COMPUTED figure (6.5%, 5.0%) — not dropped',
     calls.length === 2 && calls[0].registrationkey === 'TESTKEY0123' && calls[0].calculations === true && !('registrationkey' in calls[1]) && !('calculations' in calls[1]) && b1.n === 2
-    && row(rejected, 'headline_yy').basis === 'computed' && rejMsg.lines[0] === 'Headline y/y: 6.5% · previous 6.3%' && rejMsg.lines[1] === 'Core y/y: 5.0% · previous 5.0%'
+    && row(rejected, 'headline_yy').basis === 'computed' && rejMsg.title === 'US PPI (yearly) came in at 6.5%' && rejOp.lines.includes('Headline y/y: 6.5% · previous 6.3%') && rejOp.lines.includes('Core y/y: 5.0% · previous 5.0%')
     && rejOp.lines.includes('BLS: BLS refused the keyed request (REQUEST_NOT_PROCESSED: Invalid registration key); retried without the key'), rejOp.lines.join(' | '));
   check('the key never appears in the figure, its notes or the rendered message', !JSON.stringify(rejected).includes('TESTKEY0123') && !rejOp.text.includes('TESTKEY0123'));
   calls.length = 0;
@@ -5319,6 +5367,138 @@ console.log('111. ZERO FACTS counts muted detections; the unlock index refresh i
   console.error = quietE;
   check('not delivered: not stamped, so the next poll tries again', g.r?.delivered === false && st4.unlockNoticesSeen === 'off');
   check('the check runs every poll beside the refresh reminder', /await unlockResumeCheck\(\)\.catch/.test(readFileSync('src/index.js', 'utf8')));
+}
+
+console.log('112. macro messages: one headline figure, "Expectations" from the T-60m snapshot only (Myfxbook yearly, cross-checked within 0.1pp), CPI/NFP/Fed logged only, full detail in bot.log only; the calendar warns before it runs out');
+{
+  // (2026-12-18, operator) Real data: the 15 Dec PPI. Myfxbook's feed at 12:36Z (T-54m), the bot's own
+  // ForexFactory snapshot at 12:30Z and the keyed BLS figure it stored at T+5m.
+  const m = await import('./src/sources/calendar/macro.js');
+  const fc = await import('./src/sources/calendar/forecasts.js');
+  const H = await import('./src/sources/calendar/horizon.js');
+  const { renderMessage, formatAlert, dispatch: realDispatch } = await import('./src/core/dispatcher.js');
+  const { macroProblems } = await import('./src/core/prose-lint.js');
+  const feed = JSON.parse(readFileSync('fixtures/myfxbook-2026-12-15-ppi.json', 'utf8'));
+  const rec = JSON.parse(readFileSync('fixtures/ppi-2026-12-snapshot.json', 'utf8'));
+  const ev = { id: 'ppi-2026-12', kind: 'PPI', tier: 'STANDARD', date: '2026-12-15', et: '08:30' };
+  const t0 = m.etToUtc(ev.date, ev.et), at = Date.parse(feed.fetchedAt);
+  const live = new Set(['PPI']);
+  check('the captures are what they say: Myfxbook at 12:36Z (T-54m) with 9 items at 13:30 GMT; ForexFactory at 12:30Z: -0.1% / 0.2%; BLS: 5.7% yearly (published)',
+    t0 === Date.parse('2026-12-15T13:30:00Z') && t0 - at === 54 * 60e3 && fc.parseMyfxbook(feed.body).length === 9
+    && rec.forecast.takenAt === '2026-12-15T12:30:36.740Z' && rec.forecast.items.headline_mm.raw === '-0.1%' && rec.forecast.items.core_mm.raw === '0.2%'
+    && rec.fig5.rows.find((r) => r.key === 'headline_yy').actual === 5.7 && rec.fig5.rows.find((r) => r.key === 'headline_yy').basis === 'published');
+
+  // ---- the parser and the matching rules, on the real feed
+  const mfx = fc.buildMyfxbookSnapshot('PPI', feed.body, t0, at);
+  check('Myfxbook snapshot: PPI YoY 5.9%, Core PPI YoY 5.1%, PPI MoM -0.2%, Core PPI MoM 0.2%, nothing left out, stamped 12:36Z',
+    mfx.status === 'ok' && mfx.takenAt === '2026-12-15T12:36:00.000Z' && mfx.items.headline_yy.raw === '5.9%' && mfx.items.core_yy.raw === '5.1%' && mfx.items.headline_mm.raw === '-0.2%' && mfx.items.core_mm.raw === '0.2%' && !mfx.problems.length, JSON.stringify(mfx));
+  check('exact title only: "PPI Ex Food, Energy and Trade YoY" (4.9%) and the index level "United States PPI" (160.0) sit at the same time and are NOT matched',
+    mfx.atRelease.some((r) => r.title === 'United States PPI Ex Food, Energy and Trade YoY' && r.consensus === '4.9%') && mfx.atRelease.some((r) => r.title === 'United States PPI') && mfx.items.core_yy.raw !== '4.9%');
+  check('every US item at the release time is kept for the log (8 of the 9; the 9th is not US)', mfx.atRelease.length === 8 && mfx.atRelease.every((r) => r.title.startsWith('United States ')));
+  const rows = fc.parseMyfxbook(feed.body);
+  const dup = [...rows, { ...rows.find((r) => r.title === 'United States PPI YoY'), consensus: '6.0%' }];
+  check('two items with one title: ambiguous, left out and named', !fc.pickMyfxbook('PPI', dup, t0).items.headline_yy && fc.pickMyfxbook('PPI', dup, t0).problems.some((p) => /headline_yy: 2 "United States PPI YoY" items at the release time \(ambiguous\)/.test(p)));
+  check('an item at another time is not this release\'s', Object.keys(fc.pickMyfxbook('PPI', rows, t0 + 3600e3).items).length === 0);
+  check('an empty consensus is left out, never read as zero', !fc.pickMyfxbook('PPI', rows.map((r) => (r.title === 'United States PPI YoY' ? { ...r, consensus: '' } : r)), t0).items.headline_yy);
+  check('a snapshot at or after the release is refused, and takeMyfxbook refuses without fetching', fc.buildMyfxbookSnapshot('PPI', feed.body, t0, t0).status === 'refused'
+    && (await (async () => { let n = 0; const s = await fc.takeMyfxbook(ev, t0, { now: t0, fetchImpl: async () => { n++; return { ok: true, text: async () => feed.body }; } }); return s.status === 'refused' && n === 0; })()));
+  const taken = await fc.takeMyfxbook(ev, t0, { now: at, fetchImpl: async () => ({ ok: true, text: async () => feed.body }) });
+  const failed = await fc.takeMyfxbook(ev, t0, { now: at, fetchImpl: async () => ({ ok: false, status: 403 }) });
+  check('takeMyfxbook inside the window holds the matched series; a failed fetch is a stamped failure, not a forecast', taken.status === 'ok' && taken.items.headline_yy.raw === '5.9%' && failed.status === 'failed' && /HTTP 403/.test(failed.why) && fc.usableForecast(failed, t0) === null);
+  check('the Myfxbook snapshot is due from T-60m to the release, for CPI, PPI, NFP and the Fed, never PCE; a good one is never retaken',
+    !fc.myfxbookDue(ev, {}, t0, t0 - 61 * 60e3) && fc.myfxbookDue(ev, {}, t0, t0 - 60 * 60e3) && !fc.myfxbookDue(ev, {}, t0, t0) && !fc.myfxbookDue(ev, { myfxbook: mfx }, t0, t0 - 30 * 60e3)
+    && ['CPI', 'NFP', 'FOMC'].every((k) => fc.myfxbookDue({ ...ev, kind: k }, {}, t0, t0 - 30 * 60e3)) && !fc.myfxbookDue({ ...ev, kind: 'PCE' }, {}, t0, t0 - 30 * 60e3));
+
+  // ---- the message: the operator's example, exactly
+  const ctx = { t0, now: t0 + 5 * 60e3, b: '0.40', e: '0.55', fig: rec.fig5, snapshot: rec.forecast, myfxbook: mfx, live };
+  const pub = renderMessage(m.macroMessage(ev, 't5m', ctx), 'public');
+  const full = formatAlert({ source: 'CAL', type: 'MACRO', ...m.macroMessage(ev, 't5m', ctx) }, { kind: 'FACT' }, 'public').replace(/<[^>]+>/g, '');
+  check('REAL 15 Dec PPI: "US PPI (yearly) came in at 5.7%" · "Expectations: 5.9%" · "Source: BLS · expectations: Myfxbook"',
+    pub.title === 'US PPI (yearly) came in at 5.7%' && JSON.stringify(pub.lines) === JSON.stringify(['Expectations: 5.9%', 'Source: BLS · expectations: Myfxbook']), pub.text);
+  check('the 0.1pp monthly gap (-0.2% vs -0.1%) is normal consensus spread: the Expectations line stays', fc.crossCheck(rec.forecast.items, mfx.items).ok);
+  check('lint-clean, and no bare abbreviation ("US PPI" allowed)', [pub.title, ...pub.lines].every((l) => !macroProblems(l).length) && !m.bareAbbreviation(full), full);
+
+  // ---- the disagreement rule (operator, 2026-12-18): > 0.1pp or opposite signs on ANY monthly series
+  const shift = (k, raw) => ({ ...mfx, items: { ...mfx.items, [k]: { ...mfx.items[k], raw, forecast: Number(raw.slice(0, -1)) } } });
+  const gap3 = shift('headline_mm', '-0.4%');
+  const g3 = renderMessage(m.macroMessage(ev, 't5m', { ...ctx, myfxbook: gap3 }), 'public');
+  const g3op = renderMessage(m.macroMessage(ev, 't5m', { ...ctx, myfxbook: gap3 }), 'operator');
+  check('MUTATION, a 0.3pp gap (Myfxbook -0.4% vs ForexFactory -0.1%): the Expectations line is DROPPED, the source names BLS only, the operator copy says why',
+    g3.title === 'US PPI (yearly) came in at 5.7%' && JSON.stringify(g3.lines) === JSON.stringify(['Source: BLS']) && g3op.lines.some((l) => /dropped: monthly figures disagree: headline_mm 0\.3pp apart \(ForexFactory -0\.1%, Myfxbook -0\.4%\)/.test(l)), g3op.lines.join(' | '));
+  check('a disagreement on the CORE monthly series drops it too (any series)', !fc.crossCheck(rec.forecast.items, shift('core_mm', '0.5%').items).ok);
+  check('opposite signs drop it even when the gap is small (0.1% vs -0.1%)', !fc.crossCheck({ headline_mm: { forecast: 0.1, raw: '0.1%' } }, { headline_mm: { forecast: -0.1, raw: '-0.1%' } }).ok
+    && /opposite signs/.test(fc.crossCheck({ headline_mm: { forecast: 0.1, raw: '0.1%' } }, { headline_mm: { forecast: -0.1, raw: '-0.1%' } }).why));
+  check('exactly 0.1pp apart passes; 0.2pp does not', fc.crossCheck({ headline_mm: { forecast: 0.3, raw: '0.3%' } }, { headline_mm: { forecast: 0.4, raw: '0.4%' } }).ok && !fc.crossCheck({ headline_mm: { forecast: 0.3, raw: '0.3%' } }, { headline_mm: { forecast: 0.5, raw: '0.5%' } }).ok);
+
+  // ---- the operator copy: full detail, bot.log only
+  const op = renderMessage(m.macroMessage(ev, 't5m', ctx), 'operator');
+  check('the operator copy keeps everything the message dropped: core and monthly lines with forecast and previous, the reaction, both snapshots, the cross-check',
+    ['Core y/y: 4.9% · previous 4.7%', 'Headline m/m: -0.1% · forecast -0.1% · previous 0.1%', 'Core m/m: 0.4% · forecast 0.2% · previous 0.0%', 'Reaction: BTC +0.40% · ETH +0.55% from just before the release to T+5m',
+      'Forecast snapshot taken 2026-12-15T12:30Z from ForexFactory, before the release'].every((l) => op.lines.includes(l)) && op.lines.some((l) => /^Myfxbook snapshot ok at 2026-12-15T12:36Z/.test(l)), op.lines.join(' | '));
+  const dsrc = readFileSync('src/core/dispatcher.js', 'utf8');
+  check('dispatcher: operatorCopy "log" sends the operator DM the SHORT text, and writes the operator rendering to bot.log',
+    /const operatorText = alert\.operatorCopy === 'log' \? undefined : operatorRendering;/.test(dsrc) && /console\.log\(`\\n\[ALERT \$\{label\}\] \$\{\(operatorRendering \?\? text\)/.test(dsrc) && /broadcast\(text, \{ operatorText \}\)/.test(dsrc));
+  const tok = config.telegramToken, logged = [], quiet = console.log;
+  config.telegramToken = ''; console.log = (s) => logged.push(String(s));
+  const msg = m.macroMessage(ev, 't5m', ctx);
+  await realDispatch({ source: 'CAL', type: 'MACRO', severity: 'HIGH', key: 'zz-ppi-fixture-112', dedupeKey: 'MACRO:zz-ppi-fixture-112', cooldownMin: 1, title: msg.title, lines: msg.lines, operatorLines: msg.operatorLines, operatorCopy: 'log' });
+  console.log = quiet; config.telegramToken = tok;
+  const rec112 = logged.find((l) => l.includes('[ALERT FACT]') && l.includes('US PPI (yearly) came in at 5.7%')) ?? '';
+  check('…through the REAL dispatch: the bot.log record carries the operator detail (Core m/m line, reaction)', /Core m\/m: 0\.4% · forecast 0\.2% · previous 0\.0%/.test(rec112) && /Reaction: BTC \+0\.40%/.test(rec112), rec112.slice(0, 300));
+
+  // ---- CPI, NFP and the Fed: snapshots taken and LOGGED, not shown, until the operator enables them
+  const cpiEv = { id: 'cpi-2027-01', kind: 'CPI', tier: 'FULL', date: '2027-01-13', et: '08:30' }, c0 = m.etToUtc(cpiEv.date, cpiEv.et);
+  const cpiFeed = feed.body.replaceAll('United States PPI YoY', 'United States Inflation Rate YoY').replaceAll('United States PPI MoM', 'United States Inflation Rate MoM').replaceAll('Tue, 15 Dec 2026 13:30 GMT', 'Wed, 13 Jan 2027 13:30 GMT');
+  const cpiMfx = fc.buildMyfxbookSnapshot('CPI', cpiFeed, c0, c0 - 55 * 60e3);
+  const cpiFf = { status: 'ok', kind: 'CPI', source: 'ForexFactory', takenAt: new Date(c0 - 59 * 60e3).toISOString(), items: { headline_mm: { forecast: -0.1, raw: '-0.1%', title: 'CPI m/m', country: 'USD' } }, problems: [] };
+  const cpiFig = { status: 'ok', source: 'bls.gov', sourceName: 'BLS', refMon: 'Dec', rows: [{ key: 'headline_yy', label: 'Headline y/y', actual: 3.6, previous: 3.7, basis: 'published', why: null }, { key: 'headline_mm', label: 'Headline m/m', actual: 0.1, previous: -0.1, basis: 'computed', why: null }] };
+  const cpiMsg = renderMessage(m.macroMessage(cpiEv, 't5m', { t0: c0, now: c0 + 5 * 60e3, fig: cpiFig, snapshot: cpiFf, myfxbook: cpiMfx, live }), 'public');
+  const cpiOp = renderMessage(m.macroMessage(cpiEv, 't5m', { t0: c0, now: c0 + 5 * 60e3, fig: cpiFig, snapshot: cpiFf, myfxbook: cpiMfx, live }), 'operator');
+  check('CPI (logged only): headline without an Expectations line; the operator copy says what WOULD have shown', cpiMsg.title === 'US CPI (yearly) came in at 3.6%' && JSON.stringify(cpiMsg.lines) === JSON.stringify(['Source: BLS'])
+    && cpiOp.lines.some((l) => /logged only, not shown \(CPI not in MACRO_EXPECTATIONS\): would show "Expectations: 5\.9%"/.test(l)), cpiOp.lines.join(' | '));
+  const cpiOn = renderMessage(m.macroMessage(cpiEv, 't5m', { t0: c0, now: c0 + 5 * 60e3, fig: cpiFig, snapshot: cpiFf, myfxbook: cpiMfx, live: new Set(['PPI', 'CPI']) }), 'public');
+  check('…and once enabled (MACRO_EXPECTATIONS=CPI) the same snapshot shows', JSON.stringify(cpiOn.lines) === JSON.stringify(['Expectations: 5.9%', 'Source: BLS · expectations: Myfxbook']), cpiOn.text);
+  const logL = m.snapshotLogLines(cpiEv, { forecast: cpiFf, myfxbook: cpiMfx }, c0, live);
+  check('the snapshot log names every US item at the release time and what would show, so the first log settles the titles',
+    logL.some((l) => /^\[macro\] cpi-2027-01 Myfxbook US items at the release time: .*"United States Inflation Rate YoY" 5\.9%/.test(l)) && logL.some((l) => /^\[macro\]\[expectations\] cpi-2027-01 logged only, not shown/.test(l)), logL.join('\n'));
+  const nfpEv = { id: 'nfp-2027-01', kind: 'NFP', tier: 'STANDARD', date: '2027-01-08', et: '08:30' }, n0 = m.etToUtc(nfpEv.date, nfpEv.et);
+  const ffJobs = [{ title: 'Non-Farm Employment Change', country: 'USD', date: '2027-01-08T08:30:00-05:00', forecast: '150K', previous: '92K' }];
+  const nfpSnap = fc.buildSnapshot('NFP', ffJobs, n0, n0 - 59 * 60e3);
+  const nfpFig = { status: 'ok', source: 'bls.gov', change: 120, headline: '+120k jobs in Dec (first estimate)', detail: 'Unemployment 4.1% (prior 4.0%)' };
+  const nfpOn = renderMessage(m.macroMessage(nfpEv, 't5m', { t0: n0, now: n0 + 5 * 60e3, fig: nfpFig, snapshot: nfpSnap, live: new Set(['PPI', 'NFP']) }), 'public');
+  const nfpOff = renderMessage(m.macroMessage(nfpEv, 't5m', { t0: n0, now: n0 + 5 * 60e3, fig: nfpFig, snapshot: nfpSnap, live }), 'public');
+  check('payrolls: "US jobs report: +120K jobs"; enabled → "Expectations: +150K" (ForexFactory "150K"); by default logged only',
+    nfpSnap.items.payrolls.forecast === 150 && nfpOn.title === 'US jobs report: +120K jobs' && JSON.stringify(nfpOn.lines) === JSON.stringify(['Expectations: +150K', 'Source: BLS · expectations: ForexFactory'])
+    && JSON.stringify(nfpOff.lines) === JSON.stringify(['Source: BLS']), nfpOn.text);
+  const fedEv = { id: 'fomc-2027-01', kind: 'FOMC', tier: 'FULL', date: '2027-01-27', et: '14:00' }, f0 = m.etToUtc(fedEv.date, fedEv.et);
+  const fedSnap = (fcst, prev) => fc.buildSnapshot('FOMC', [{ title: 'Federal Funds Rate', country: 'USD', date: '2027-01-27T14:00:00-05:00', forecast: fcst, previous: prev }], f0, f0 - 59 * 60e3);
+  const fedFig = { status: 'ok', source: 'federalreserve.gov', headline: 'held at 4.00–4.25%', action: 'maintain', range: '4.00–4.25%', detail: 'Vote 12–0' };
+  const fed = (s) => renderMessage(m.macroMessage(fedEv, 't5m', { t0: f0, now: f0 + 5 * 60e3, fig: fedFig, snapshot: s, live: new Set(['PPI', 'FOMC']) }), 'public');
+  check('the Fed: "Fed held rates at 4.00–4.25%"; enabled → "Expectations: hold" / "cut 0.25%" / "raise 0.25%" from ForexFactory\'s forecast against its previous rate',
+    fed(fedSnap('4.25%', '4.25%')).title === 'Fed held rates at 4.00–4.25%' && fed(fedSnap('4.25%', '4.25%')).lines[0] === 'Expectations: hold'
+    && fed(fedSnap('4.00%', '4.25%')).lines[0] === 'Expectations: cut 0.25%' && fed(fedSnap('4.50%', '4.25%')).lines[0] === 'Expectations: raise 0.25%' && fed(fedSnap('4.25%', '')).lines[0] === 'Source: Federal Reserve');
+  check('config: MACRO_EXPECTATIONS adds kinds to PPI and never removes it; unknown kinds are ignored', /macroExpectations: new Set\(\['PPI', \.\.\.\(process\.env\.MACRO_EXPECTATIONS \|\| ''\)/.test(readFileSync('src/config.js', 'utf8'))
+    && config.macroExpectations.has('PPI') && (process.env.MACRO_EXPECTATIONS ? true : config.macroExpectations.size === 1));
+
+  // ---- the calendar horizon
+  const now = Date.parse('2026-12-18T09:00:00Z');
+  const evs = H.loadCalendarEvents();
+  const before = H.calendarHorizon(evs.filter((e) => e.date < '2027-01-01'), now);
+  check('the calendar as it was on 18 Dec (nothing after 23 Dec): ⚠️ for every kind, PCE 5d away and the rest passed', before.short.length === 5 && /^⚠️ Macro calendar: fewer than 30 days of future dates for CPI \(last 2026-12-10, passed\)/.test(before.line) && /PCE \(last 2026-12-23, 5d\)/.test(before.line), before.line);
+  check('29 days left warns; 30 does not', H.calendarHorizon([{ kind: 'CPI', date: '2027-01-16' }], now).short.some((r) => r.kind === 'CPI') && !H.calendarHorizon([{ kind: 'CPI', date: '2027-01-17' }], now).short.some((r) => r.kind === 'CPI'));
+  check('a kind with no dates at all is named', /NFP \(no dates\)/.test(H.calendarHorizon([{ kind: 'CPI', date: '2027-06-01' }], now).line));
+  check('the heartbeat carries the line', (await import('./src/core/telemetry.js')).buildHeartbeat(Date.now(), { rows: [], calendarHorizon: { line: 'HZ-LINE' } }).lines.includes('HZ-LINE'));
+  // LIVE: the real file (desktop or VPS copy). 2027 entered 2026-12-18 from the official schedules.
+  const after = H.calendarHorizon(evs, now);
+  const y27 = evs.filter((e) => e.date >= '2027-01-01');
+  check('LIVE: the calendar holds 2027 for every kind (CPI, PPI, NFP and PCE 12 each, FOMC 8), no warning on 18 Dec', after.short.length === 0
+    && ['CPI', 'PPI', 'NFP', 'PCE'].every((k) => y27.filter((e) => e.kind === k).length === 12) && y27.filter((e) => e.kind === 'FOMC').length === 8, after.line);
+  check('LIVE: every 2027 date carries its official source URL and a verifiedOn stamp; BLS kinds cite bls.gov, the Fed federalreserve.gov, PCE bea.gov',
+    y27.every((e) => e.verified && e.verifiedOn === '2026-12-18' && /^https:\/\/www\.(bls|bea|federalreserve)\.gov\//.test(e.sourceUrl ?? ''))
+    && y27.filter((e) => ['CPI', 'PPI', 'NFP'].includes(e.kind)).every((e) => e.sourceUrl.startsWith('https://www.bls.gov/schedule/news_release/'))
+    && y27.filter((e) => e.kind === 'FOMC').every((e) => e.sourceUrl === 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm' && e.et === '14:00')
+    && y27.filter((e) => e.kind === 'PCE').every((e) => e.sourceUrl === 'https://www.bea.gov/news/schedule/next-year'));
+  check('LIVE: no 2027 release falls on a weekend, and ids are unique', y27.every((e) => ![0, 6].includes(new Date(`${e.date}T12:00:00Z`).getUTCDay())) && new Set(evs.map((e) => e.id)).size === evs.length);
 }
 
 // A block that mutes the console and forgets to restore it hides every section header after it.

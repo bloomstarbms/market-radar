@@ -433,12 +433,15 @@ async function dispatchInner(alert) {
   const text = formatAlert(alert, verdict, 'public');
   // The operator DM gets the superset rendering; the channel gets the public one.
   // Absent operatorLines, both audiences see the same text (CEX types, calls).
-  const operatorText = alert.operatorLines?.length ? formatAlert(alert, verdict, 'operator') : undefined;
+  // operatorCopy 'log' (macro, operator 2026-12-18): the full detail goes to bot.log only, and
+  // the operator DM gets the same short text as the channel.
+  const operatorRendering = alert.operatorLines?.length ? formatAlert(alert, verdict, 'operator') : undefined;
+  const operatorText = alert.operatorCopy === 'log' ? undefined : operatorRendering;
   const b = budgetStatus();
   const label = verdict.kind === 'FACT' ? 'FACT' : `CALL ${verdict.tier}${verdict.bypass ? '/bypass' : ''} ${Math.round(verdict.score ?? 0)}`;
   // Disk record is the OPERATOR rendering (a superset): every figure the bot sends is
   // on disk before it is a message, in either audience.
-  console.log(`\n[ALERT ${label}] ${(operatorText ?? text).replace(/<[^>]+>/g, '')}\n  [budget] ${b.used}/${b.limit} used today\n`);
+  console.log(`\n[ALERT ${label}] ${(operatorRendering ?? text).replace(/<[^>]+>/g, '')}\n  [budget] ${b.used}/${b.limit} used today\n`);
   let ids = [];
   if (config.telegramToken) {
     ids = await broadcast(text, { operatorText });

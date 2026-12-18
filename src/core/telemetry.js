@@ -24,6 +24,7 @@ import { whaleCoverage } from '../sources/chain/whale.js';
 import { followStatus } from '../sources/social/builder-follows.js';
 import { macroFigureCoverage } from '../sources/calendar/figures.js';
 import { forecastStatus } from '../sources/calendar/forecasts.js';
+import { calendarHorizon, loadCalendarEvents } from '../sources/calendar/horizon.js';
 import { tmpSweepStatus } from './tmp-sweep.js';
 import { flowsStatus } from '../sources/etf/flows.js';
 import { cadenceStatus } from '../sources/calendar/cadence-watch.js';
@@ -301,7 +302,9 @@ export function buildHeartbeat(now = Date.now(), deps = {}) {
       // Which macro figures are fetched, from where, and why one is not (PCE needs a key).
       (deps.macroFigures ?? macroFigureCoverage()).line,
       // Which releases get a forecast, from where, and what the last T-60m snapshot held.
-      (deps.forecasts ?? forecastStatus(getState(), now)).line,
+      (deps.forecasts ?? forecastStatus(getState(), now, config.macroExpectations)).line,
+      // When the hand-entered calendar runs out, per kind; a warning under 30 days (2026-12-18).
+      (deps.calendarHorizon ?? calendarHorizon(loadCalendarEvents(), now)).line,
       (deps.etfFlows ?? flowsStatus(getState(), now)).line,
       // Only when it is no longer housekeeping: more than 5 interrupted saves found in 24h.
       ...(() => { const t = deps.tmpSweep ?? tmpSweepStatus(getState(), now); return t.line ? [t.line] : []; })(),

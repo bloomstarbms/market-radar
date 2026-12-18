@@ -13,7 +13,7 @@ if (existsSync(envPath)) {
   }
 }
 
-export const VERSION = '0.37.28';
+export const VERSION = '0.37.29';
 
 // A COPY OF THE TREE MUST NOT SEND. Twice (2026-09-15, 2026-09-17) a boot check on a
 // tree copy carried .env and pushed "cliff today" reminders that the live bot then
@@ -92,6 +92,10 @@ export const config = {
   // BLS registration key (free): unlocks BLS's own published 12-month changes (calculations=true).
   // Optional — without it, or when BLS rejects it, yearly lines are computed from index levels.
   blsKey: process.env.BLS_API_KEY || '',
+  // Macro releases whose message SHOWS an "Expectations:" line (operator, 2026-12-18). PPI is on;
+  // CPI, NFP and FOMC snapshots are taken and logged only until the operator reads the first log
+  // and adds the kind here: MACRO_EXPECTATIONS=CPI,NFP,FOMC (added to PPI, never replacing it).
+  macroExpectations: new Set(['PPI', ...(process.env.MACRO_EXPECTATIONS || '').split(',').map((s) => s.trim().toUpperCase()).filter((s) => ['CPI', 'NFP', 'FOMC'].includes(s))]),
   // Tier delivery declarations — read by the boot assertion in core/routes.js.
   // A tier with no reader is a CONFIG BUG unless it is DECLARED recorded-only here;
   // that distinction (intent vs accident) is the entire value of the guard, and

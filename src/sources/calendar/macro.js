@@ -24,8 +24,7 @@ import { btcPrice } from '../../core/outcomes.js';
 import { notePulse } from '../../core/pulse.js';
 import { proseProblems, macroProblems } from '../../core/prose-lint.js';
 import { figureFor, BLS_SERIES, BLS_DAILY_QUERIES } from './figures.js';
-import { FORECAST_MAP, FORECAST_SOURCE, takeSnapshot, snapshotDue, usableForecast } from './forecasts.js';
-import { PUBLIC_MAX_LINES } from './unlocks.js';
+import { FORECAST_MAP, FORECAST_SOURCE, MYFX_MAP, takeSnapshot, snapshotDue, usableForecast, takeMyfxbook, myfxbookDue, expectationFor } from './forecasts.js';
 
 const CAL_PATH = join(process.cwd(), 'data', 'macro-calendar.json');
 const STAGES = {
@@ -81,6 +80,18 @@ export const KIND_PLAIN = {
   PPI: 'How much the prices US producers receive rose last month — inflation one step before the shop shelf.',
 };
 export const ABBREVIATIONS = Object.keys(KIND_NAMES);
+// RELEASE MESSAGES (operator, 2026-12-18): one headline figure per release, named short.
+// "US CPI", "US PPI" and "US PCE" are allowed as names in macro messages (and only there);
+// every other abbreviation still never stands alone.
+export const SHORT_NAMES = { CPI: 'US CPI', PPI: 'US PPI', PCE: 'US PCE', NFP: 'US jobs report', FOMC: 'Fed rate decision' };
+export const ALLOWED_SHORT = /\bUS (?:CPI|PPI|PCE)\b/g;
+// Pure: the first abbreviation standing alone in macro text (outside parentheses and outside
+// the three allowed "US …" names), or null.
+export function bareAbbreviation(text) {
+  const m = String(text ?? '').replace(/\([^)]*\)/g, '').replace(ALLOWED_SHORT, '').match(new RegExp(`\\b(${ABBREVIATIONS.join('|')})\\b`));
+  return m ? m[1] : null;
+}
+const KIND_SOURCE = { CPI: 'BLS', PPI: 'BLS', NFP: 'BLS', PCE: 'BEA', FOMC: 'Federal Reserve' };
 // macroProblems = the prose lint plus the release-spin words ("hotter", "beat", "hawkish" …).
 export function eventName(ev) { return (ev.name && !macroProblems(ev.name).length ? ev.name : null) ?? KIND_NAMES[ev.kind] ?? ev.kind; }
 export function eventPlain(ev) { return (ev.plain && !macroProblems(ev.plain).length ? ev.plain : null) ?? KIND_PLAIN[ev.kind] ?? null; }
@@ -134,10 +145,6 @@ export function figureBlock(ev, fig, snapshot, t0) {
   ];
   return { lines, source: `Source: ${fig.sourceName ?? fig.source}${shown ? ` · forecast: ${FORECAST_SOURCE}` : ''}`, operator };
 }
-// The figure block, the market line and the source fit the public cap; a late-delivery
-// note joins the market line rather than adding a line past it.
-const withinCap = (block, market, lag, source) => (block.length + 2 + lag.length > PUBLIC_MAX_LINES
-  ? [...block, [market, ...lag].join(' · '), source] : [...block, market, ...lag, source]);
 
 // Pure: the message for one stage. ctx carries what the poll measured (t0, due, now,
 // reaction figures); nothing here fetches.
@@ -153,38 +160,73 @@ export function macroMessage(ev, stage, ctx = {}) {
   if (stage === 't60m') {
     return { title: `⏰ IN 60 MINUTES · ${name}`, lines: [whenLine(ev, t0), ...(plain ? [plain] : []), priorLine(ev)], operatorLines: op };
   }
+  // RELEASE STAGES (operator, 2026-12-18): one headline figure, an "Expectations:" line only when
+  // a T-60m snapshot gives one, and the source. No core, monthly or previous lines and no BTC/ETH
+  // line in the message: all of that is in the operator lines, which go to bot.log only
+  // (pollMacro dispatches with operatorCopy 'log').
   const tPlus = Math.round((now - t0) / 60e3);
-  const cons = ev.consensus ? [`Consensus: ${ev.consensus}${ev.consensusAsOf ? ' (as of ' + ev.consensusAsOf + ')' : ''}`] : [];
-  const figOp = (fig) => [...(fig?.link ? [`Statement: ${fig.link}`] : []), ...(fig?.why ? [`Figure: ${fig.status}: ${fig.why}`] : [])];
-  if (stage === 't5m') {
-    const { b = null, e = null, fig = null } = ctx;
-    const react = b !== null ? `BTC ${sgn(b)}% · ETH ${sgn(e)}% from just before the release to T+${tPlus}m` : 'Reaction basis unavailable (bot was not up before the release).';
-    const lag = [lagDisclosure(now - due, (m) => `delivered ${m}m after the T+5m mark — the window above is as stated, not live`)].filter(Boolean);
-    if (fig?.status === 'ok' && fig.rows) {
-      const blk = figureBlock(ev, fig, ctx.snapshot ?? null, t0);
-      return { title: `📊 ${name} · ${fig.refMon}`, lines: withinCap(blk.lines, react, lag, blk.source), operatorLines: [...op, ...figOp(fig), ...blk.operator] };
-    }
-    if (fig?.status === 'ok') return { title: `📊 ${name}: ${fig.headline}`, lines: [...(fig.detail ? [fig.detail] : []), react, ...lag, ...cons, `Source: ${fig.source}`], operatorLines: [...op, ...figOp(fig)] };
-    if (fig?.status === 'unparsed') return { title: `📊 ${name}: decision published, not parsed`, lines: [react, ...lag, `Statement: ${fig.link}`, `Source: ${fig.source}`], operatorLines: [...op, ...figOp(fig)] };
-    const what = fig?.status === 'unavailable' ? 'Actual figure: not fetched by this bot.'
-      : fig?.status === 'error' ? `The figure could not be fetched at T+${tPlus}m; the T+30m message carries it.`
-      : `The figure was not yet published at T+${tPlus}m; the T+30m message carries it.`;
-    return { title: `📊 ${name} released — first reaction (T+${tPlus}m)`, lines: [react, ...lag, ...cons, what], operatorLines: [...op, ...figOp(fig)] };
+  const head = SHORT_NAMES[ev.kind] ?? name;
+  const fig = ctx.fig ?? null;
+  const figOp = [...(fig?.link ? [`Statement: ${fig.link}`] : []), ...(fig?.why ? [`Figure: ${fig.status}: ${fig.why}`] : [])];
+  const react = stage === 't5m'
+    ? (ctx.b !== null && ctx.b !== undefined ? `BTC ${sgn(ctx.b)}% · ETH ${sgn(ctx.e)}% from just before the release to T+${tPlus}m` : 'reaction basis unavailable (bot was not up before the release)')
+    : (ctx.b30 !== null && ctx.b30 !== undefined ? `BTC ${sgn(ctx.b30)}% from just before the release to T+${tPlus}m (was ${sgn(ctx.b5)}% at the first reading)` : 'no pre-release basis');
+  const lag = lagDisclosure(now - due, (m) => `delivered ${m}m after the ${stage === 't5m' ? 'T+5m' : 'T+30m'} mark`);
+  const opBase = [...op, ...figOp, `Reaction: ${react}`, ...(lag ? [lag] : [])];
+  if (fig?.status === 'ok') {
+    const r = releaseLines(ev, fig, ctx, t0);
+    return { title: r.title, lines: r.lines, operatorLines: [...opBase, ...r.operator] };
   }
-  const { b5 = null, b30 = null, held = 'unknown', fig = null } = ctx;
-  const move = b30 !== null ? `BTC ${sgn(b30)}% from just before the release to T+${tPlus}m (was ${sgn(b5)}% at the first reading)` : 'No pre-release basis.';
-  const lag30 = [lagDisclosure(now - due, (m) => `delivered ${m}m after the T+30m mark — observation window as stated, not live`)].filter(Boolean);
-  const noClaim = 'No claim about the follow-through rate yet — that statistic starts accumulating from this event forward.';
-  // ctx.fig is set only when the T+5m message lacked the figure: then T+30m carries it, or says it is not out.
-  if (fig?.status === 'ok' && fig.rows) {
-    const blk = figureBlock(ev, fig, ctx.snapshot ?? null, t0);
-    return { title: `📊 ${name} · ${fig.refMon} (T+${tPlus}m)`, lines: withinCap(blk.lines, move, lag30, blk.source), operatorLines: [...op, ...figOp(fig), ...blk.operator] };
+  const source = `Source: ${KIND_SOURCE[ev.kind] ?? 'the official release'}`;
+  if (fig?.status === 'unparsed') return { title: `${head} published, not parsed`, lines: [`Statement: ${fig.link}`, source], operatorLines: opBase };
+  const what = fig?.status === 'unavailable' ? 'figure not fetched by this bot' : `figure not published by T+${tPlus}m`;
+  return { title: `${head}: ${what}`, lines: [source], operatorLines: opBase };
+}
+
+const signedK = (v) => `${v >= 0 ? '+' : '-'}${Math.abs(v)}K`;
+// Pure: the short release message for a figure that is out. ctx: { snapshot (ForexFactory record),
+// myfxbook (Myfxbook record), live (kinds that show an expectation) }.
+export function releaseLines(ev, fig, ctx = {}, t0) {
+  const head = SHORT_NAMES[ev.kind] ?? eventName(ev);
+  let title, basis = 'yy';
+  if (fig.rows) {
+    const yy = fig.rows.find((r) => r.key === 'headline_yy' && r.actual !== null);
+    const mm = fig.rows.find((r) => r.key === 'headline_mm' && r.actual !== null);
+    // The yearly figure is the headline. BLS sometimes has none (October 2026 CPI: no October
+    // 2025 index); then the monthly figure is the headline, and it says so.
+    if (yy) title = `${head} (yearly) came in at ${pctTxt(yy.actual)}`;
+    else { basis = 'mm'; title = `${head} (monthly) came in at ${pctTxt(mm.actual)}`; }
+  } else if (ev.kind === 'NFP' && Number.isFinite(fig.change)) title = `US jobs report: ${signedK(fig.change)} jobs`;
+  else if (ev.kind === 'FOMC' && fig.range) title = fig.action === 'maintain' ? `Fed held rates at ${fig.range}` : fig.action === 'raise' ? `Fed raised rates to ${fig.range}` : `Fed cut rates to ${fig.range}`;
+  else title = `${head}: ${fig.headline}`;
+  const exp = expectationFor(ev, { forecast: ctx.snapshot ?? null, myfxbook: ctx.myfxbook ?? null }, t0, { live: ctx.live ?? new Set(), basis });
+  const lines = [...(exp.line ? [exp.line] : []), `Source: ${KIND_SOURCE[ev.kind] ?? fig.sourceName ?? fig.source}${exp.line ? ` · expectations: ${exp.source}` : ''}`];
+  const blk = fig.rows ? figureBlock(ev, fig, ctx.snapshot ?? null, t0) : null;
+  const mfx = ctx.myfxbook;
+  const operator = [
+    ...(blk ? [...blk.lines, ...blk.operator] : [fig.headline, fig.detail].filter(Boolean)),
+    `Expectations: ${exp.line ? `${exp.value} from ${exp.source} · ` : 'none shown · '}${exp.why}`,
+    ...(MYFX_MAP[ev.kind] ? [mfx?.takenAt ? `Myfxbook snapshot ${mfx.status} at ${mfx.takenAt.slice(0, 16)}Z${mfx.status === 'ok' ? `: ${Object.entries(mfx.items ?? {}).map(([k, v]) => `${k} ${v.raw}`).join(' · ') || 'no series'}${mfx.problems?.length ? ` · left out: ${mfx.problems.join('; ')}` : ''}` : `: ${mfx.why}`}` : 'Myfxbook: no snapshot taken before the release'] : []),
+  ];
+  return { title, lines, operator, expectation: exp };
+}
+// PCE is left out of messages while there is no BEA key (operator, 2026-12-18).
+export function pceLeftOut(ev, cfg = config) { return ev.kind === 'PCE' && !cfg.beaKey; }
+// Pure: the bot.log lines for a Myfxbook snapshot: what it held, every US item at the release
+// time (the real titles, whatever MYFX_MAP says), and what the message would show.
+export function snapshotLogLines(ev, rec, t0, live = new Set()) {
+  const s = rec.myfxbook;
+  if (!s) return [];
+  const at = (s.takenAt ?? '').slice(11, 16);
+  const out = [];
+  if (s.status !== 'ok') out.push(`[macro][OPERATOR] ${ev.id} Myfxbook snapshot ${s.status} at ${at}Z: ${s.why}`);
+  else {
+    out.push(`[macro]${s.problems?.length ? '[OPERATOR]' : ''} ${ev.id} Myfxbook snapshot ok at ${at}Z: ${Object.entries(s.items).map(([k, v]) => `${k} ${v.raw}`).join(' · ') || 'no series'}${s.problems?.length ? ` · left out: ${s.problems.join('; ')}` : ''}`);
+    out.push(`[macro] ${ev.id} Myfxbook US items at the release time: ${(s.atRelease ?? []).map((r) => `"${r.title}" ${r.consensus || '-'}`).join(' | ') || 'none'}`);
   }
-  if (fig?.status === 'ok') return { title: `📊 ${name} · T+${tPlus}m: ${fig.headline}`, lines: [...(fig.detail ? [fig.detail] : []), move, ...lag30, `Source: ${fig.source}`], operatorLines: [...op, ...figOp(fig)] };
-  if (fig?.status === 'unparsed') return { title: `📊 ${name} · T+${tPlus}m: decision published, not parsed`, lines: [move, ...lag30, `Statement: ${fig.link}`, `Source: ${fig.source}`], operatorLines: [...op, ...figOp(fig)] };
-  return { title: `📊 ${name} · T+${tPlus}m — initial move is ${held}`, lines: [
-    move, ...lag30, ...(fig ? [`The figure was not out by T+${tPlus}m; no later message will carry it.`] : [noClaim]),
-  ], operatorLines: [...op, ...figOp(fig)] };
+  const exp = expectationFor(ev, rec, t0, { live, basis: 'yy' });
+  out.push(`[macro][expectations] ${ev.id} ${exp.line ? `shown: "${exp.line}" from ${exp.source} · ${exp.why}` : exp.why}`);
+  return out;
 }
 // Pure: does the T+30m stage still owe the reader the figure? Only when the T+5m message did not
 // carry it (not published, or not reachable). "Not fetched" (no key) is final, not owed.
@@ -246,6 +288,16 @@ export async function pollMacro() {
       }
       continue;
     }
+    // PCE is LEFT OUT of messages until a BEA key is installed (operator, 2026-12-18): with no
+    // figure there is nothing to say. Each stage is stamped and logged once, never sent.
+    if (pceLeftOut(ev)) {
+      for (const stage of stages) {
+        if (rec.fired[stage] || now < t0 + STAGE_AT[stage]) continue;
+        rec.fired[stage] = 'left-out:no-bea-key'; save();
+        console.log(`[macro] ${ev.id} ${stage} left out of messages: PCE has no figure source until BEA_API_KEY is installed (operator, 2026-12-18)`);
+      }
+      continue;
+    }
 
     // Freeze the pre-print market state just before the release so T+5m has a basis.
     if (now >= t0 - 10 * 60e3 && now < t0 && !rec.pre) { rec.pre = await marketSnap(); save(); }
@@ -258,6 +310,14 @@ export async function pollMacro() {
       const f = rec.forecast;
       (f.status === 'ok' && !f.problems?.length ? console.log : console.error)(`[macro]${f.status === 'ok' && !f.problems?.length ? '' : '[OPERATOR]'} ${ev.id} forecast snapshot ${f.status} at ${f.takenAt.slice(11, 16)}Z: ${f.status === 'ok'
         ? `${Object.entries(f.items).map(([k, v]) => `${k} ${v.raw}`).join(' · ') || 'no series'}${f.problems.length ? ` · left out: ${f.problems.join('; ')}` : ''}` : f.why}`);
+    }
+    // Myfxbook, the same hour, the same rules (forecasts.js). Every US item at the release time
+    // goes to the log, so a kind that is logged only can be checked before it is enabled.
+    if (myfxbookDue(ev, rec, t0, now)) {
+      rec.myfxbookTriedAt = now;
+      rec.myfxbook = await takeMyfxbook(ev, t0, { now });
+      save();
+      for (const l of snapshotLogLines(ev, rec, t0, config.macroExpectations)) (l.includes('[OPERATOR]') ? console.error : console.log)(l);
     }
 
     for (const stage of stages) {
@@ -272,14 +332,23 @@ export async function pollMacro() {
         const k = `${p.id}:${p.field}`;
         if (!proseReported.has(k)) { proseReported.add(k); console.error(`[macro][OPERATOR] calendar ${p.id}.${p.field} fails the prose lint (${p.problems.join(', ')}): "${p.text}" — rendering the built-in sentence instead. Fix data/macro-calendar.json.`); }
       }
-      const ctx = { t0, now, due, snapshot: rec.forecast ?? null };
+      const ctx = { t0, now, due, snapshot: rec.forecast ?? null, myfxbook: rec.myfxbook ?? null, live: config.macroExpectations };
       const hasFigure = BLS_SERIES[ev.kind] || ev.kind === 'FOMC' || ev.kind === 'PCE';
-      if (stage === 't30m' && ev.tier === 'STANDARD' && !(hasFigure && rec.fired.t5m && figureNeededAt30(rec.fig5))) { rec.fired.t30m = 'not-needed'; save(); continue; }
+      // One message per release (2026-12-18): T+30m sends only when T+5m did not carry the figure.
+      if (stage === 't30m' && !(hasFigure && rec.fired.t5m && figureNeededAt30(rec.fig5))) { rec.fired.t30m = 'not-needed'; save(); continue; }
       if (stage === 't5m') {
+        if (hasFigure) { ctx.fig = await cachedFigure(ev, rec, 'fig5', st, now); save(); }
+        // Not out yet: no message. The figure is re-asked every 5 min (cachedFigure) until T+30m,
+        // when the T+30m stage takes over and sends it, or says it was not published.
+        if (hasFigure && !['ok', 'unparsed'].includes(ctx.fig?.status)) {
+          if (now < t0 + STAGE_AT.t30m) continue;
+          rec.fired.t5m = `held:${ctx.fig?.status ?? 'none'}`; save();
+          console.log(`[macro] ${ev.id} t5m held: figure ${ctx.fig?.status ?? 'none'} through T+30m; the T+30m stage carries it`);
+          continue;
+        }
         const snap = await marketSnap();
         ctx.b = pct(rec.pre?.btc, snap.btc); ctx.e = pct(rec.pre?.eth, snap.eth);
         rec.post5 = snap;
-        if (hasFigure) { ctx.fig = await cachedFigure(ev, rec, 'fig5', st, now); save(); }
       } else if (stage === 't30m') {
         if (hasFigure && figureNeededAt30(rec.fig5)) { ctx.fig = await cachedFigure(ev, rec, 'fig30', st, now); save(); }
         const snap = await marketSnap();
@@ -292,7 +361,7 @@ export async function pollMacro() {
       if (await dispatch({
         source: 'CAL', type: 'MACRO', severity: stage === 't5m' || stage === 't60m' ? 'HIGH' : 'MEDIUM',
         key: `${ev.id}:${stage}`, dedupeKey: `MACRO:${ev.id}:${stage}`, cooldownMin: 12 * 60,
-        title: msg.title, lines: msg.lines, operatorLines: msg.operatorLines,
+        title: msg.title, lines: msg.lines, operatorLines: msg.operatorLines, operatorCopy: 'log',
       })) { rec.fired[stage] = Date.now(); save(); }
     }
   }

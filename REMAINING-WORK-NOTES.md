@@ -5989,3 +5989,39 @@ Operator decisions after v0.37.27:
    is sent from stale rows: rowSilence already returns 'stale'.
    - To resume: refresh the index (Route B), then set UNLOCK_NOTICES=1 and restart. If the order is
      reversed, the bot says so and stays silent on sourced rows until the refresh is done.
+
+## 2026-12-18 — SHORT MACRO MESSAGES; MYFXBOOK YEARLY EXPECTATIONS; 2027 CALENDAR (2026-12-18)
+
+Operator decisions (18 Dec):
+1. One headline figure per release, at T+5m (or at T+30m if the figure was late):
+   - CPI and PPI: "US PPI (yearly) came in at 5.7%" / "Expectations: 5.9%" / "Source: BLS · expectations: Myfxbook".
+     When BLS has no yearly figure (October 2026 CPI), the headline is the monthly one and says "(monthly)".
+   - Payrolls: "US jobs report: +120K jobs". The Fed: "Fed held rates at …", "Fed raised rates to …" or "Fed cut rates to …".
+   - No core, monthly or previous lines, and no BTC/ETH line. All of it stays in the operator copy, which
+     goes to bot.log only: the dispatcher's operatorCopy 'log' sends the operator DM the short text.
+   - With no usable expectation, the line is left out. There is no "not available" text.
+   - One message per release: T+5m waits (re-asking every 5 min) until the figure is out. T+30m sends only
+     if T+5m did not, for every tier. FULL-tier HOLDING/FADING messages are gone.
+   - "US CPI", "US PPI" and "US PCE" are allowed names in macro text (macro.js bareAbbreviation); the prose
+     lint still runs.
+   - The T-24h and T-60m previews are unchanged (full name, plain sentence, prior/consensus line).
+2. Myfxbook RSS supplies the yearly consensus (verified on the real 15 Dec capture, T-54m). The rules
+   match ForexFactory's: one fetch at T-60m, stamped, refused at or after the release, exact title.
+   Cross-check against ForexFactory's monthly forecasts: a gap of at most 0.1pp is normal spread. A wider
+   gap or opposite signs on ANY monthly series drops the yearly figure for that release. With no monthly
+   series in both snapshots there is no cross-check, and it is dropped too (Claude's reading of the rule).
+3. The bot takes its own Myfxbook and ForexFactory snapshots at T-60m for CPI, NFP and the Fed: logged, not
+   shown. The snapshot log lists every US item at the release time, plus what would have shown. The
+   operator enables each kind with MACRO_EXPECTATIONS=CPI,NFP,FOMC; this adds to PPI and never replaces it.
+   Unconfirmed titles: Myfxbook "United States Inflation Rate YoY/MoM", "United States Non Farm Payrolls" and
+   "United States Fed Interest Rate Decision"; ForexFactory "Federal Funds Rate". Read the first log before
+   enabling. The desktop capture tasks are retired.
+4. PCE is left out of messages while there is no BEA_API_KEY. Each stage is stamped 'left-out:no-bea-key'
+   and logged. When C:\Users\bloom\bea.key exists: install it like the BLS key and add the yearly table.
+5. The 2027 calendar was entered from the official schedules, read in the browser pane on 18 Dec: CPI, PPI and
+   NFP 12 each, PCE 12, FOMC 8. Each event carries sourceUrl and verifiedOn. Provenance:
+   market-radar-captures/2026-12-18-calendar-2027/SCHEDULES.txt. data/ is gitignored: the file was installed
+   on the VPS by scp (backup data/macro-calendar.json.bak-2026-12-18). The heartbeat warns when any kind has
+   fewer than 30 days of future dates (src/sources/calendar/horizon.js).
+Also: the 9 Dec FOMC statement (a quarter-point raise) went out as "decision published, not parsed". The
+decision regex had no slot for "by 1/4 percentage point". Fixed; the real statement is now a fixture.

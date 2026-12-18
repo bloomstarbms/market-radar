@@ -1,0 +1,68 @@
+{
+  "note": "REAL: state.macro[\"ppi-2026-12\"] from the VPS, 2026-12-18 (forecast = the T-60m ForexFactory snapshot; fig5 = the BLS figure at T+5m, keyed).",
+  "forecast": {
+    "status": "ok",
+    "kind": "PPI",
+    "source": "ForexFactory",
+    "takenAt": "2026-12-15T12:30:36.740Z",
+    "items": {
+      "headline_mm": {
+        "forecast": -0.1,
+        "raw": "-0.1%",
+        "title": "PPI m/m",
+        "country": "USD"
+      },
+      "core_mm": {
+        "forecast": 0.2,
+        "raw": "0.2%",
+        "title": "Core PPI m/m",
+        "country": "USD"
+      }
+    },
+    "problems": []
+  },
+  "fig5": {
+    "status": "ok",
+    "source": "bls.gov",
+    "sourceName": "BLS",
+    "refMon": "Nov",
+    "rows": [
+      {
+        "key": "headline_yy",
+        "label": "Headline y/y",
+        "actual": 5.7,
+        "previous": 6.3,
+        "basis": "published",
+        "why": null
+      },
+      {
+        "key": "core_yy",
+        "label": "Core y/y",
+        "actual": 4.9,
+        "previous": 4.7,
+        "basis": "published",
+        "why": null
+      },
+      {
+        "key": "headline_mm",
+        "label": "Headline m/m",
+        "actual": -0.1,
+        "previous": 0.1,
+        "basis": "computed",
+        "why": null
+      },
+      {
+        "key": "core_mm",
+        "label": "Core m/m",
+        "actual": 0.4,
+        "previous": 0,
+        "basis": "computed",
+        "why": null
+      }
+    ],
+    "headline": "final demand -0.1% in Nov, 5.7% over the year",
+    "detail": "Monthly change seasonally adjusted · yearly change not seasonally adjusted",
+    "keyNote": "BLS key used: published 12-month changes where BLS has them",
+    "at": 1797341736869
+  }
+}

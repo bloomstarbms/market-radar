@@ -50,7 +50,9 @@ const NUM = String.raw`\d+-\d+\/\d+|\d+\/\d+|\d+\.\d+|\d+`;
 export function parseFomcStatement(html) {
   const t = statementText(html);
   const out = { decision: null, vote: null, dissents: null, problems: [] };
-  const d = t.match(new RegExp(String.raw`decided to (maintain|raise|lower) the target range for the federal funds rate (?:at|to) (${NUM}) to (${NUM}) percent`));
+  // 2026-12-09 (real): "decided to raise the target range for the federal funds rate by 1/4
+  // percentage point to 4 to 4-1/4 percent". A move states its size first; a hold does not.
+  const d = t.match(new RegExp(String.raw`decided to (maintain|raise|lower) the target range for the federal funds rate (?:by (?:${NUM}) percentage points? )?(?:at|to) (${NUM}) to (${NUM}) percent`));
   if (d) {
     const lo = fedNumber(d[2]), hi = fedNumber(d[3]);
     if (lo !== null && hi !== null && lo < hi) out.decision = { action: d[1], lo, hi };
@@ -106,7 +108,7 @@ export function fomcSummary(p) {
     }
   }
   const cap = (s) => s[0].toUpperCase() + s.slice(1);
-  return { headline, detail: cap(parts.join(' · ')), line: `${cap(headline)} · ${parts.join(' · ')}` };
+  return { headline, detail: cap(parts.join(' · ')), line: `${cap(headline)} · ${parts.join(' · ')}`, action: p.decision.action, range };
 }
 // Pure: the "Federal Reserve issues FOMC statement" item published on dateIso (ET), or null.
 export function findFomcStatement(xml, dateIso) {
@@ -155,7 +157,7 @@ export function blsFigure(kind, json, ev) {
     if (cur === null || prev === null) return { status: 'pending', why: `${mon} payrolls not in BLS series CES0000000001 yet` };
     const ch = Math.round(cur - prev); // the series is a LEVEL in thousands; the headline is the CHANGE
     const ur = point(S.LNS14000000, y, m), urp = point(S.LNS14000000, py, pm);
-    return { status: 'ok', source: 'bls.gov', headline: `${ch >= 0 ? '+' : '-'}${Math.abs(ch)}k jobs in ${mon} (first estimate)`,
+    return { status: 'ok', source: 'bls.gov', change: ch, headline: `${ch >= 0 ? '+' : '-'}${Math.abs(ch)}k jobs in ${mon} (first estimate)`,
       detail: ur !== null ? `Unemployment ${ur.toFixed(1)}%${urp !== null ? ` (prior ${urp.toFixed(1)}%)` : ''}` : 'Unemployment rate not in the BLS series yet' };
   }
   const [saId, nsaId, coreSaId, coreNsaId] = BLS_SERIES[kind] ?? [];
@@ -226,7 +228,7 @@ export async function figureFor(ev, deps = {}) {
       const parsed = parseFomcStatement(await getText(fetchImpl, item.link));
       const s = fomcSummary(parsed);
       if (!s) return { status: 'unparsed', source: 'federalreserve.gov', link: item.link, why: parsed.problems.join('; ') };
-      return { status: 'ok', source: 'federalreserve.gov', link: item.link, headline: s.headline, detail: s.detail, line: s.line, problems: parsed.problems };
+      return { status: 'ok', source: 'federalreserve.gov', link: item.link, headline: s.headline, detail: s.detail, line: s.line, action: s.action, range: s.range, problems: parsed.problems };
     }
     if (BLS_SERIES[ev.kind]) {
       const [y] = refMonth(ev);
