@@ -63,8 +63,9 @@ export function etToUtc(dateStr, hm) {
 // them still renders in full. `plain` is a FACT about the measure: "soft print → cut
 // odds rise → BTC bid" is a call, and the prose lint (fixture 30, core/prose-lint.js)
 // refuses it at render time — the built-in sentence renders instead and the operator
-// is told. Prior and consensus are hand-entered, dated, and say "not entered" when
-// absent; nothing here scrapes or guesses a number.
+// is told. Since 2026-12-18/19 every macro message uses SHORT_NAMES; the full name and the
+// plain sentence go to the operator lines (bot.log). Hand-entered prior/consensus fields are
+// no longer rendered; expectations come only from the T-60m snapshot (forecasts.js).
 export const KIND_NAMES = {
   NFP: 'Non-Farm Payrolls (US jobs report)',
   CPI: 'Consumer Price Index (US inflation)',
@@ -106,14 +107,11 @@ export function calendarProseProblems(events) {
   return out;
 }
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-export function whenLine(ev, t0) {
+export function dayLabel(t0) {
   const d = new Date(t0);
-  return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONS[d.getUTCMonth()]} · ${d.toISOString().slice(11, 16)} UTC · ${ev.et} ET`;
+  return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONS[d.getUTCMonth()]}`;
 }
-export function priorLine(ev) {
-  const cons = ev.consensus ? `${ev.consensus}${ev.consensusAsOf ? ` (as of ${ev.consensusAsOf})` : ''}` : 'not entered';
-  return `Prior: ${ev.prior ?? 'not entered'} · consensus: ${cons}`;
-}
+export function timeLine(ev, t0) { return `${new Date(t0).toISOString().slice(11, 16)} UTC · ${ev.et} ET`; }
 // THE FIGURE BLOCK (2026-11-13): one line per series, "actual · forecast · previous".
 //   Headline y/y: 3.1% · previous 2.9%
 //   Headline m/m: 0.3% · forecast 0.2% · previous 0.4%
@@ -153,12 +151,16 @@ export function macroMessage(ev, stage, ctx = {}) {
   const t0 = ctx.t0 ?? etToUtc(ev.date, ev.et), now = ctx.now ?? Date.now(), due = ctx.due ?? t0 + STAGE_AT[stage];
   const sgn = (n) => `${n > 0 ? '+' : ''}${n}`;
   const op = [`Calendar id ${ev.id} · stage ${stage}${ev.note ? ` · note: ${ev.note}` : ''}`];
-  if (stage === 't24h') {
-    return { title: `📊 TOMORROW · ${name}`, lines: [whenLine(ev, t0), ...(plain ? [plain] : []), priorLine(ev),
-      ev.verified ? `Date verified against the official schedule${ev.verifiedOn ? ' on ' + ev.verifiedOn : ''}.` : '⚠️ Date from the hand-entered schedule, not yet re-verified against the official release calendar.'], operatorLines: op };
-  }
-  if (stage === 't60m') {
-    return { title: `⏰ IN 60 MINUTES · ${name}`, lines: [whenLine(ev, t0), ...(plain ? [plain] : []), priorLine(ev)], operatorLines: op };
+  // PREVIEWS (operator, 2026-12-19): short, like the release message. The name, when, and the
+  // time; nothing else. The full name, the plain sentence and the date's verification go to the
+  // operator lines (bot.log only). No prior/consensus line: expectations come from the T-60m
+  // snapshot and appear in the release message only.
+  if (stage === 't24h' || stage === 't60m') {
+    const head = SHORT_NAMES[ev.kind] ?? name;
+    const mins = Math.round((t0 - now) / 60e3);
+    const when = stage === 't24h' ? `tomorrow, ${dayLabel(t0)}` : mins >= 55 ? 'in 1 hour' : `in ${Math.max(mins, 1)} minutes`;
+    return { title: `${head} due ${when}`, lines: [timeLine(ev, t0)], operatorLines: [...op, `${name}${plain ? ` · ${plain}` : ''}`,
+      ev.verified ? `Date verified against the official schedule${ev.verifiedOn ? ' on ' + ev.verifiedOn : ''}` : 'Date from the hand-entered schedule, not yet re-verified against the official release calendar'] };
   }
   // RELEASE STAGES (operator, 2026-12-18): one headline figure, an "Expectations:" line only when
   // a T-60m snapshot gives one, and the source. No core, monthly or previous lines and no BTC/ETH

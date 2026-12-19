@@ -2869,7 +2869,7 @@ console.log('73. HYPERLIQUID — listings on a persisted baseline, funding in it
   check('the pulse is named dex:… so it never counts as a live TEXT feed for the "we were looking" companions', /notePulse\('dex:hyperliquid'\)/.test(src));
 }
 
-console.log('74. MACRO MESSAGES — full names, one plain sentence, no bare abbreviation, prior/consensus hand-entered or "not entered"');
+console.log('74. MACRO MESSAGES — short names, two-line previews, no bare abbreviation; full name and plain sentence in the operator copy');
 {
   const m = await import('./src/sources/calendar/macro.js');
   const { renderMessage, formatAlert } = await import('./src/core/dispatcher.js');
@@ -2894,20 +2894,28 @@ console.log('74. MACRO MESSAGES — full names, one plain sentence, no bare abbr
     const msg = m.macroMessage(ev, stage, ctxFor(stage));
     const pub = renderMessage(msg, 'public'), op = renderMessage(msg, 'operator');
     const full = formatAlert({ source: 'CAL', type: 'MACRO', ...msg }, { kind: 'FACT' }, 'public').replace(/<[^>]+>/g, '');
-    // Before the release: the full name. At the release (T+5m, T+30m): the short name (2026-12-18).
-    const name = stage === 't24h' || stage === 't60m' ? m.KIND_NAMES[ev.kind] : m.SHORT_NAMES[ev.kind];
-    check(`${k} ${stage}: ${stage === 't24h' || stage === 't60m' ? 'full' : 'short'} name in the title, no bare abbreviation anywhere in the public rendering (header included), ≤${PUBLIC_MAX_LINES} lines / ≤${PUBLIC_MAX_CHARS} chars, lint-clean`,
+    // Every stage: the short name (releases 2026-12-18, previews 2026-12-19).
+    const name = m.SHORT_NAMES[ev.kind];
+    check(`${k} ${stage}: short name in the title, no bare abbreviation anywhere in the public rendering (header included), ≤${PUBLIC_MAX_LINES} lines / ≤${PUBLIC_MAX_CHARS} chars, lint-clean`,
       pub.title.includes(name) && !bare(full) && pub.lines.length <= PUBLIC_MAX_LINES && pub.text.length <= PUBLIC_MAX_CHARS && pub.lines.concat(pub.title).every((l) => macroProblems(l).length === 0),
       `title="${pub.title}" bare=${bare(full)?.[0] ?? '-'} lines=${pub.lines.length} chars=${pub.text.length}`);
     check(`${k} ${stage}: operator ⊇ public`, pub.lines.every((l) => op.lines.includes(l)));
   }
-  const t24 = renderMessage(m.macroMessage(events.withFields, 't24h', ctxFor('t24h')), 'public');
-  check('T-24h renders exactly the brief\'s shape: TOMORROW title, "Fri 2 Oct · 12:30 UTC · 08:30 ET", the plain sentence, prior and dated consensus, the verified-date line', /^📊 TOMORROW · Non-Farm Payrolls \(US jobs report\)$/.test(t24.title) && t24.lines[0] === 'Fri 2 Oct · 12:30 UTC · 08:30 ET' && t24.lines[1] === events.withFields.plain && t24.lines[2] === 'Prior: +162k (Aug) · consensus: +150k (as of 2026-09-30)' && /verified against the official schedule on 2026-09-25/.test(t24.lines[3]));
-  const t24b = renderMessage(m.macroMessage(events.bareCpi, 't24h', ctxFor('t24h')), 'public');
-  check('an event WITHOUT name/plain fields still renders the full name and the built-in plain sentence, and says "not entered" for prior and consensus', /Consumer Price Index \(US inflation\)/.test(t24b.title) && t24b.lines[1] === m.KIND_PLAIN.CPI && t24b.lines[2] === 'Prior: not entered · consensus: not entered');
-  check('the abbreviation appears at most once, and only inside parentheses, when the name carries it', !bare(renderMessage(m.macroMessage({ ...events.bareCpi, name: 'Consumer Price Index (CPI)' }, 't24h', ctxFor('t24h')), 'public').text));
-  const t60 = renderMessage(m.macroMessage(events.bareFomc, 't60m', ctxFor('t60m')), 'public');
-  check('T-60m: same header shape with "IN 60 MINUTES", the plain sentence, no advice line ("consider reducing" is gone)', /^⏰ IN 60 MINUTES · Federal Reserve rate decision$/.test(t60.title) && t60.lines.includes(m.KIND_PLAIN.FOMC) && !/consider reducing|frequently reverses/.test(t60.text));
+  // PREVIEWS (operator, 2026-12-19: "shorten the both"): two lines, name + when, then the time.
+  const t24m = m.macroMessage(events.withFields, 't24h', ctxFor('t24h'));
+  const t24 = renderMessage(t24m, 'public');
+  check('T-24h is two lines: "US jobs report due tomorrow, Fri 2 Oct" / "12:30 UTC · 08:30 ET"', t24.title === 'US jobs report due tomorrow, Fri 2 Oct' && JSON.stringify(t24.lines) === JSON.stringify(['12:30 UTC · 08:30 ET']), JSON.stringify([t24.title, ...t24.lines]));
+  check('T-24h public text carries no plain sentence, no prior/consensus, no "not entered", no verification line, no emoji header',
+    !/labour-market|Prior|consensus|not entered|verified|TOMORROW|📊/.test(t24.text), t24.text);
+  check('T-24h operator lines (bot.log) keep the full name + plain sentence and the date verification',
+    t24m.operatorLines.some((l) => l.startsWith('Non-Farm Payrolls (US jobs report) · How many jobs')) && t24m.operatorLines.includes('Date verified against the official schedule on 2026-09-25'));
+  const t24c = m.macroMessage(events.bareFomc, 't24h', ctxFor('t24h'));
+  check('an unverified date is an operator line only, not a public ⚠️ line', !/⚠️|verified/.test(renderMessage(t24c, 'public').text) && t24c.operatorLines.some((l) => /not yet re-verified/.test(l)));
+  check('a calendar name carrying the abbreviation does not reach the preview (the short name is used)', !bare(renderMessage(m.macroMessage({ ...events.bareCpi, name: 'Consumer Price Index (CPI)' }, 't24h', ctxFor('t24h')), 'public').text));
+  const fomcT0 = m.etToUtc(events.bareFomc.date, events.bareFomc.et);
+  const t60 = renderMessage(m.macroMessage(events.bareFomc, 't60m', { t0: fomcT0, now: fomcT0 - 3600e3 + 60e3 }), 'public');
+  check('T-60m is two lines: "Fed rate decision due in 1 hour" / "18:00 UTC · 14:00 ET"; no advice line', t60.title === 'Fed rate decision due in 1 hour' && JSON.stringify(t60.lines) === JSON.stringify(['18:00 UTC · 14:00 ET']) && !/consider reducing|frequently reverses|⏰/.test(t60.text), JSON.stringify([t60.title, ...t60.lines]));
+  check('a T-60m sent late says the real minutes ("due in 47 minutes"), never "1 hour"', m.macroMessage(events.bareFomc, 't60m', { t0: fomcT0, now: fomcT0 - 47 * 60e3 }).title === 'Fed rate decision due in 47 minutes');
   const op60 = renderMessage(m.macroMessage(events.bareFomc, 't60m', ctxFor('t60m')), 'operator');
   check('the hand-entered note (a frequency claim) renders to the OPERATOR only', /frequently reverses/.test(op60.text) && !/frequently reverses/.test(t60.text));
   // 2026-12-18 (operator): no BTC/ETH line and no restated consensus in a release message; the
@@ -2922,7 +2930,7 @@ console.log('74. MACRO MESSAGES — full names, one plain sentence, no bare abbr
   // A directional plain in the DATA never renders: the built-in sentence does, and the operator is told (fixture 30 proves the lint; this proves the fallback).
   const bad = { ...events.withFields, plain: 'Soft print → cut odds rise → BTC bid' };
   const tbad = renderMessage(m.macroMessage(bad, 't24h', ctxFor('t24h')), 'public');
-  check('MUTATION: a directional plain in the calendar is replaced by the built-in sentence in the rendering', !/cut odds/.test(tbad.text) && tbad.lines[1] === m.KIND_PLAIN.NFP);
+  check('MUTATION: a directional plain in the calendar never renders publicly, and the operator line falls back to the built-in sentence', !/cut odds/.test(tbad.text) && m.macroMessage(bad, 't24h', ctxFor('t24h')).operatorLines.some((l) => l.includes(m.KIND_PLAIN.NFP)));
   check('every built-in name and plain sentence is itself lint-clean and names its kind in full', Object.keys(m.KIND_NAMES).every((k) => proseProblems(m.KIND_NAMES[k]).length === 0 && proseProblems(m.KIND_PLAIN[k]).length === 0 && !bare(m.KIND_NAMES[k] + ' ' + m.KIND_PLAIN[k])));
   // cpi.js (a dead second CPI schedule with its own fetch) is DELETED: the calendar is the only schedule, figures.js the only fetch.
   check('cpi.js is gone; the calendar is the only schedule and figures.js the only BLS fetch', !(await import('node:fs')).existsSync('src/sources/calendar/cpi.js') && /api\.bls\.gov/.test(readFileSync('src/sources/calendar/figures.js', 'utf8')));

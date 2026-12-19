@@ -6025,3 +6025,16 @@ Operator decisions (18 Dec):
    fewer than 30 days of future dates (src/sources/calendar/horizon.js).
 Also: the 9 Dec FOMC statement (a quarter-point raise) went out as "decision published, not parsed". The
 decision regex had no slot for "by 1/4 percentage point". Fixed; the real statement is now a fixture.
+
+## 2026-12-19 — SHORT MACRO PREVIEWS
+
+Operator: "shorten the both" (the T-24h and T-60m previews). Each is now two lines, in the release
+messages' style:
+  US PPI due tomorrow, Thu 14 Jan        Fed rate decision due in 1 hour
+  13:30 UTC · 08:30 ET                   19:00 UTC · 14:00 ET
+Gone from the public text: the emoji headers, the full name, the plain sentence, the
+"Prior: not entered · consensus: not entered" line, and the date-verification line (an unverified
+date no longer shows a public ⚠️). The full name, plain sentence and verification go to the operator
+lines, which reach bot.log only. A T-60m sent late gives the real minutes ("due in 47 minutes").
+The hand-entered prior/consensus calendar fields are no longer rendered anywhere; expectations come
+only from the T-60m snapshot and appear in the release message. Fixture 74 rewritten.
